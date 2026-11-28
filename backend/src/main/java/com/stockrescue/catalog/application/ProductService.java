@@ -73,6 +73,22 @@ public class ProductService {
         return new Creation(view(actor,org,created),true);
     }
 
+    /** Import port: serialize the SKU identity and reuse only an exact active catalog record. */
+    @Transactional
+    public Creation createForImport(UUID actor, UUID org, UUID request, ProductData data) {
+        access.requireOrganizationAction(actor, org, OrganizationAction.MANAGE_CATALOG, true);
+        if (request == null || data == null) invalid();
+        products.lockImportSku(org, data.sku().value());
+        var existing = products.findBySkuForUpdate(org, data.sku().value());
+        if (existing.isPresent()) {
+            var product = existing.orElseThrow();
+            if (!product.active() || !product.data().equals(data)) conflict();
+            if (data.gtin() != null) throw new CatalogFailure(CatalogFailure.Kind.GTIN_REVIEW_REQUIRED);
+            return new Creation(view(actor, org, product), false);
+        }
+        return create(actor, org, request, data, Boolean.FALSE, null);
+    }
+
     @Transactional
     public GtinReview reviewGtin(UUID actor,UUID org,String rawGtin,int offset,int limit) {
         access.requireOrganizationAction(actor,org,OrganizationAction.READ_CATALOG,false);

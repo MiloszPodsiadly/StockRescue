@@ -254,7 +254,7 @@ class IdentityAndStorePersistenceTest extends InfrastructureTestBase {
         }
         reject("55000", "UPDATE stockrescue.audit_entry SET action='REWRITE' WHERE id=?", audit);
         reject("55000", "DELETE FROM stockrescue.audit_entry WHERE id=?", audit);
-        reject("55000", "TRUNCATE stockrescue.audit_entry");
+        reject("0A000", "TRUNCATE stockrescue.audit_entry");
         reject("23514", "INSERT INTO stockrescue.audit_entry(id,actor_user_id,resource_type,resource_id,action,correlation_id,changes) VALUES (?,?,'store',?,'CREATE','audit-contract','[]')", UUID.randomUUID(), f.userA, store);
         reject("23503", "INSERT INTO stockrescue.audit_entry(id,actor_user_id,resource_type,resource_id,action,correlation_id) VALUES (?,?,'store',?,'CREATE','audit-contract')", UUID.randomUUID(), UUID.randomUUID(), store);
         reject("23503", "INSERT INTO stockrescue.audit_entry(id,actor_user_id,org_id,resource_type,resource_id,action,correlation_id) VALUES (?,?,?,'store',?,'CREATE','audit-contract')", UUID.randomUUID(), f.userA, UUID.randomUUID(), store);

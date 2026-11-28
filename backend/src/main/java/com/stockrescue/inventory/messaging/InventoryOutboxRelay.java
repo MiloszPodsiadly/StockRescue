@@ -15,6 +15,9 @@ import com.stockrescue.inventory.persistence.InventoryOutboxRepository;
 import com.stockrescue.inventory.persistence.InventoryOutboxRepository.OutboxEvent;
 import com.stockrescue.inventory.persistence.InventoryOutboxRedriveRepository;
 import com.stockrescue.inventory.persistence.InventoryOutboxRedriveRepository.RedriveLease;
+import com.stockrescue.dataimports.messaging.DataImportEventCodec;
+import com.stockrescue.dataimports.messaging.DataImportEventContractException;
+import com.stockrescue.dataimports.persistence.DataImportOutboxRepository;
 import com.stockrescue.transfers.messaging.TransferAggregateEvent;
 import com.stockrescue.transfers.messaging.TransferEventCodec;
 import com.stockrescue.transfers.messaging.TransferEventContractException;
@@ -23,6 +26,7 @@ import com.stockrescue.transfers.persistence.TransferOutboxRedriveRepository;
 import jakarta.annotation.PreDestroy;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
@@ -30,7 +34,7 @@ import org.springframework.stereotype.Component;
 public class InventoryOutboxRelay {
     private static final Duration ACK_TIMEOUT=Duration.ofSeconds(11);
     private static final int MAX_IN_FLIGHT=5;
-    private static final int OUTBOX_QUEUES=4;
+    private static final int OUTBOX_QUEUES=5;
 
     private final InventoryOutboxRepository outbox;
     private final InventoryOutboxRedriveRepository redrives;
@@ -38,6 +42,8 @@ public class InventoryOutboxRelay {
     private final TransferOutboxRepository transferOutbox;
     private final TransferOutboxRedriveRepository transferRedrives;
     private final TransferEventCodec transferCodec;
+    private final DataImportOutboxRepository dataImportOutbox;
+    private final DataImportEventCodec dataImportCodec;
     private final KafkaTemplate<String,String> kafka;
     private final InventoryMessagingMetrics metrics;
     private final String topic;
@@ -59,6 +65,20 @@ public class InventoryOutboxRelay {
             @Value("${stockrescue.inventory.outbox-relay.lease-duration:30s}") Duration lease,
             @Value("${stockrescue.inventory.outbox-relay.retry-base:1s}") Duration retryBase,
             @Value("${stockrescue.inventory.outbox-relay.retry-maximum:5m}") Duration retryMaximum) {
+        this(outbox,redrives,codec,transferOutbox,transferRedrives,transferCodec,null,null,kafka,metrics,topic,
+                batchSize,lease,retryBase,retryMaximum);
+    }
+
+    @Autowired
+    public InventoryOutboxRelay(InventoryOutboxRepository outbox,InventoryOutboxRedriveRepository redrives,
+            InventoryEventCodec codec,TransferOutboxRepository transferOutbox,TransferOutboxRedriveRepository transferRedrives,
+            TransferEventCodec transferCodec,DataImportOutboxRepository dataImportOutbox,DataImportEventCodec dataImportCodec,
+            KafkaTemplate<String,String> kafka,InventoryMessagingMetrics metrics,
+            @Value("${stockrescue.inventory.messaging.topic}") String topic,
+            @Value("${stockrescue.inventory.outbox-relay.claim-size:5}") int batchSize,
+            @Value("${stockrescue.inventory.outbox-relay.lease-duration:30s}") Duration lease,
+            @Value("${stockrescue.inventory.outbox-relay.retry-base:1s}") Duration retryBase,
+            @Value("${stockrescue.inventory.outbox-relay.retry-maximum:5m}") Duration retryMaximum) {
         if(batchSize<1 || batchSize>MAX_IN_FLIGHT || lease.compareTo(ACK_TIMEOUT.plusSeconds(2))<=0
                 || lease.compareTo(Duration.ofMinutes(5))>0
                 || retryBase.isNegative() || retryBase.isZero() || retryMaximum.compareTo(retryBase)<0
@@ -67,7 +87,8 @@ public class InventoryOutboxRelay {
         }
         this.outbox=outbox;this.redrives=redrives;this.codec=codec;this.transferOutbox=transferOutbox;
         this.transferRedrives=transferRedrives;
-        this.transferCodec=transferCodec;this.kafka=kafka;this.metrics=metrics;this.topic=topic;
+        this.transferCodec=transferCodec;this.dataImportOutbox=dataImportOutbox;this.dataImportCodec=dataImportCodec;
+        this.kafka=kafka;this.metrics=metrics;this.topic=topic;
         this.batchSize=batchSize;this.lease=lease;this.retryBase=retryBase;this.retryMaximum=retryMaximum;
     }
 
@@ -83,14 +104,18 @@ public class InventoryOutboxRelay {
             List<com.stockrescue.transfers.persistence.TransferOutboxRepository.OutboxEvent> transferClaims=budgets[2]==0
                     ?List.of():transferOutbox.claimDue(owner,budgets[2],lease);
             List<OutboxEvent> claims=budgets[3]==0?List.of():outbox.claimDue(owner,budgets[3],lease);
+            List<DataImportOutboxRepository.OutboxEvent> importClaims=budgets[4]==0||dataImportOutbox==null
+                    ?List.of():dataImportOutbox.claimDue(owner,budgets[4],lease);
             metrics.claimed(claims.size()+redriveClaims.size());
             metrics.transferClaimed(transferClaims.size());
             metrics.transferRedriveClaimed(transferRedriveClaims.size());
-            var sends=new ArrayList<java.util.concurrent.Future<?>>(claims.size()+redriveClaims.size()+transferClaims.size()+transferRedriveClaims.size());
+            metrics.dataImportClaimed(importClaims.size());
+            var sends=new ArrayList<java.util.concurrent.Future<?>>(claims.size()+redriveClaims.size()+transferClaims.size()+transferRedriveClaims.size()+importClaims.size());
             redriveClaims.forEach(claim->sends.add(senders.submit(()->deliverRedrive(claim))));
             claims.forEach(claim->sends.add(senders.submit(()->deliver(claim))));
             transferClaims.forEach(claim->sends.add(senders.submit(()->deliverTransfer(claim))));
             transferRedriveClaims.forEach(claim->sends.add(senders.submit(()->deliverTransferRedrive(claim))));
+            importClaims.forEach(claim->sends.add(senders.submit(()->deliverDataImport(claim))));
             for(var send:sends) {
                 try { send.get(ACK_TIMEOUT.plusSeconds(2).toMillis(),TimeUnit.MILLISECONDS); }
                 catch(Exception interruptedOrFailed) {
@@ -155,6 +180,27 @@ public class InventoryOutboxRelay {
             return;
         }
         if(transferOutbox.markPublished(claim)) metrics.transferPublished();
+    }
+
+    private void deliverDataImport(DataImportOutboxRepository.OutboxEvent claim) {
+        final com.stockrescue.dataimports.messaging.DataImportActivatedEvent event;
+        try { event=dataImportCodec.fromOutbox(claim); }
+        catch(DataImportEventContractException invalid) {
+            if(dataImportOutbox.park(claim,invalid.code())) metrics.dataImportSendError();
+            else metrics.dataImportStaleClaim();
+            return;
+        }
+        String key=event.tenantId()+":"+event.aggregateType()+":"+event.aggregateId();
+        try {
+            kafka.send(new ProducerRecord<>(topic,key,claim.payload())).get(ACK_TIMEOUT.toMillis(),TimeUnit.MILLISECONDS);
+        } catch(Exception brokerFailure) {
+            metrics.dataImportSendError();
+            if(!dataImportOutbox.scheduleRetry(claim,"BROKER_UNAVAILABLE",retryDelay(claim.attemptCount())))
+                metrics.dataImportStaleClaim();
+            return;
+        }
+        if(dataImportOutbox.markPublished(claim)) metrics.dataImportPublished();
+        else metrics.dataImportStaleClaim();
     }
 
     private void deliverTransferRedrive(com.stockrescue.transfers.persistence.TransferOutboxRedriveRepository.RedriveLease claim) {

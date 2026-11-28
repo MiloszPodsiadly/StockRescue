@@ -885,6 +885,1819 @@ paths:
         grants
       tags:
       - staff-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs:
+    get:
+      operationId: listDataImportRuns
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+          maximum: 10000
+          minimum: 0
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 25
+          maximum: 100
+          minimum: 1
+      - in: query
+        name: dataset
+        required: false
+        schema:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+      - in: query
+        name: status
+        required: false
+        schema:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+      - in: query
+        name: sourceId
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: storeId
+        required: false
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunPage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: List bounded current import runs visible to the organization member
+        and their assigned stores
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}:
+    get:
+      operationId: getDataImportRun
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: afterRecordNumber
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+          maximum: 100000
+          minimum: 0
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 25
+          maximum: 100
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunView"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Inspect a durable import run and a bounded keyset page of parsed values
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/abort:
+    post:
+      operationId: abortDataImportRun
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbortView"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Safely abort an import before activation and return the durable outcome
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/activate:
+    post:
+      operationId: activateDataImportRun
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivationResult"
+          description: Previously activated result returned without duplicate effects
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivationResult"
+          description: Reviewed import activated
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: "Atomically activate one exact, confirmed store, catalog, lot or historical\
+        \ observation preview"
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/cutover-approval:
+    post:
+      operationId: approveOpeningCutover
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CutoverApprovalRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CutoverApprovalView"
+          description: Exact approval replay or cutover is ready for activation
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Independently approve the exact current physical count for an import-onboarding
+        store
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/event-delivery:
+    get:
+      operationId: getDataImportEventDelivery
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataImportEventDelivery"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Read event delivery separately from business activation status
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/event-delivery/redrives:
+    post:
+      operationId: requestDataImportEventRedrive
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataImportEventRedriveRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataImportEventRedriveResult"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Request an audited retry of the same immutable activation event
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/issues:
+    get:
+      operationId: listDataImportIssues
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: validationRevision
+        required: true
+        schema:
+          type: integer
+          format: int32
+      - in: query
+        name: afterIssueId
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+          maximum: 100
+          minimum: 1
+      - in: query
+        name: code
+        required: false
+        schema:
+          type: string
+          pattern: "[A-Z][A-Z0-9_]{0,79}"
+      - in: query
+        name: severity
+        required: false
+        schema:
+          type: string
+          pattern: WARNING|ERROR
+      - in: query
+        name: recordNumber
+        required: false
+        schema:
+          type: integer
+          format: int32
+          maximum: 100000
+          minimum: 1
+      - in: query
+        name: fieldKey
+        required: false
+        schema:
+          type: string
+          pattern: "[a-z][a-z0-9_]{0,79}"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuePage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Read one bounded page of issues from one immutable validation revision
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/issues.csv:
+    get:
+      operationId: exportDataImportIssueReport
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: validationRevision
+        required: true
+        schema:
+          type: integer
+          format: int32
+      - in: query
+        name: afterIssueId
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 250
+          maximum: 500
+          minimum: 1
+      - in: query
+        name: code
+        required: false
+        schema:
+          type: string
+          pattern: "[A-Z][A-Z0-9_]{0,79}"
+      - in: query
+        name: severity
+        required: false
+        schema:
+          type: string
+          pattern: WARNING|ERROR
+      - in: query
+        name: recordNumber
+        required: false
+        schema:
+          type: integer
+          format: int32
+          maximum: 100000
+          minimum: 1
+      - in: query
+        name: fieldKey
+        required: false
+        schema:
+          type: string
+          pattern: "[a-z][a-z0-9_]{0,79}"
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: "Download a bounded, formula-neutralized CSV page of safe validation\
+        \ issues"
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/mapping:
+    get:
+      operationId: getDataImportMapping
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MappingView"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Read the exact persisted mapping revision for a resumable import run
+      tags:
+      - data-import-controller
+    post:
+      operationId: saveDataImportMapping
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MappingRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MappingView"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: "Save an immutable, explicitly versioned mapping for a scanned import"
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/preview:
+    get:
+      operationId: getDataImportPreview
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: mappingRevision
+        required: true
+        schema:
+          type: integer
+          format: int32
+      - in: query
+        name: validationRevision
+        required: true
+        schema:
+          type: integer
+          format: int32
+      - in: query
+        name: afterRecordNumber
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+          maximum: 100000
+          minimum: 0
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+          maximum: 100
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewPage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Read one bounded preview page at an exact mapping and validation revision
+      tags:
+      - data-import-controller
+    post:
+      operationId: createDataImportPreview
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewRequest"
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewView"
+          description: Created
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Materialize an immutable dry-run manifest bound to the current validation
+        and canonical reference revisions
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/preview/confirm:
+    post:
+      operationId: confirmDataImportPreview
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmationRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfirmationView"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Acknowledge warnings and confirm the exact current preview fingerprint
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/validation:
+    post:
+      operationId: validateDataImportRun
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Validate the active mapping without writing canonical business data
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/sources:
+    get:
+      operationId: listDataImportSources
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+          maximum: 10000
+          minimum: 0
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 25
+          maximum: 100
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourcePage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: List the current member's organization and assigned-store import sources
+      tags:
+      - data-import-controller
+    post:
+      operationId: registerDataImportSource
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterSourceRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataImportSource"
+          description: Created
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Organization administrator registers an immutable organization or store-scoped
+        source identity
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/templates/{dataset}:
+    get:
+      operationId: getDataImportTemplate
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: dataset
+        required: true
+        schema:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateView"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Return the versioned canonical fields for a supported import dataset
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/uploads:
+    post:
+      operationId: uploadImportCsv
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: sourceId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: dataset
+        required: true
+        schema:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+      - in: query
+        name: storeId
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: filename
+        required: true
+        schema:
+          type: string
+          maxLength: 160
+          minLength: 0
+      - in: query
+        name: delimiter
+        required: true
+        schema:
+          type: string
+          enum:
+          - COMMA
+          - SEMICOLON
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          text/csv:
+            schema:
+              type: string
+              format: binary
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadResponse"
+          description: Unchanged idempotent upload replay
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadResponse"
+          description: File and all parsed rows committed atomically
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Upload a bounded UTF-8 CSV and atomically persist its private file
+        and parsed staging rows
+      tags:
+      - data-import-controller
   /api/v1/organizations/{organizationId}/food-safety-profiles/{productCategory}/{temperatureClass}/versions:
     get:
       operationId: listFoodSafetyPolicyVersions
@@ -4687,6 +6500,7 @@ paths:
           - HOLD
           - RELEASE_HOLD
           - SALE
+          - OPENING_BALANCE
           - VERIFY_ZERO
           - RECONCILE
           - REMEDIATE
@@ -6691,6 +8505,136 @@ paths:
         allocation evidence
       tags:
       - inventory-controller
+  /api/v1/organizations/{organizationId}/stores/{storeId}/sales-history/{kind}:
+    get:
+      operationId: querySalesHistory
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: storeId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: kind
+        required: true
+        schema:
+          type: string
+          enum:
+          - DAILY_SALES
+          - AVAILABILITY
+      - in: query
+        name: fromDate
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: toDate
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: asKnownAt
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        name: afterDate
+        required: false
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: afterId
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+          maximum: 100
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObservationPage"
+          description: OK
+      security:
+      - session: []
+      summary: Read one bounded store-scoped analytical history page as known at a
+        chosen time
+      tags:
+      - sales-history-controller
+  /api/v1/organizations/{organizationId}/stores/{storeId}/sales-history/{kind}/{observationId}/corrections:
+    post:
+      operationId: correctSalesHistoryObservation
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: storeId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: kind
+        required: true
+        schema:
+          type: string
+          enum:
+          - DAILY_SALES
+          - AVAILABILITY
+      - in: path
+        name: observationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: Session-bound CSRF value from the CSRF endpoint
+        in: header
+        name: X-CSRF-TOKEN
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CorrectionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CorrectionResponse"
+          description: OK
+      security:
+      - session: []
+      summary: Append an explicit audited correction to one historical observation
+      tags:
+      - sales-history-controller
   /api/v1/organizations/{organizationId}/stores/{storeId}/storage-locations:
     get:
       operationId: listStorageLocations
@@ -10805,6 +12749,35 @@ paths:
       - lane-controller
 components:
   schemas:
+    AbortView:
+      type: object
+      properties:
+        idempotentReplay:
+          type: boolean
+        runId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+        version:
+          type: integer
+          format: int64
     AcceptInvitationRequest:
       type: object
       properties:
@@ -10814,6 +12787,49 @@ components:
           pattern: "[A-Za-z0-9_-]{43}"
       required:
       - token
+    ActivationResult:
+      type: object
+      properties:
+        activatedAt:
+          type: string
+          format: date-time
+        dataset:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+        idempotentReplay:
+          type: boolean
+        outcome:
+          type: object
+          additionalProperties: {}
+        previewSha256:
+          type: string
+        runId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
     AllocationPageResponse:
       type: object
       properties:
@@ -10886,6 +12902,10 @@ components:
           - IDEMPOTENCY_CONFLICT
           - INSUFFICIENT_STOCK
           - INTERNAL_ERROR
+          - IMPORT_CONFLICT
+          - IMPORT_INVALID_CSV
+          - IMPORT_QUOTA_EXCEEDED
+          - IMPORT_RATE_LIMITED
           - INVALID_CORRELATION_ID
           - INVALID_CREDENTIALS
           - INVALID_REQUEST
@@ -11174,6 +13194,15 @@ components:
       required:
       - reference
       - source
+    ColumnMapping:
+      type: object
+      properties:
+        ignored:
+          type: boolean
+        sourceColumn:
+          type: string
+        targetField:
+          type: string
     CommandResponse:
       type: object
       properties:
@@ -11277,6 +13306,56 @@ components:
       - requestId
       - sourceType
       - temperatureClass
+    ConfirmationRequest:
+      type: object
+      properties:
+        acknowledgeWarnings:
+          type: boolean
+        previewSha256:
+          type: string
+        storeCreationMode:
+          type: string
+          enum:
+          - IMPORT_ONBOARDING
+    ConfirmationView:
+      type: object
+      properties:
+        acknowledgedWarnings:
+          type: boolean
+        confirmedAt:
+          type: string
+          format: date-time
+        idempotentReplay:
+          type: boolean
+        mappingRevision:
+          type: integer
+          format: int32
+        previewId:
+          type: string
+          format: uuid
+        previewSha256:
+          type: string
+        runId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
     CorrectLotMetadataRequest:
       type: object
       properties:
@@ -11319,6 +13398,43 @@ components:
       - manufacturerVerified
       - reason
       - requestId
+    CorrectionRequest:
+      type: object
+      properties:
+        inStockFlag:
+          type: boolean
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 0
+        requestId:
+          type: string
+          format: uuid
+        soldQuantity:
+          type: integer
+          format: int64
+          minimum: 0
+        sourceReference:
+          type: string
+          maxLength: 256
+          minLength: 0
+        supersedesRevision:
+          type: integer
+          format: int32
+          maximum: 1000000
+          minimum: 1
+      required:
+      - reason
+      - requestId
+      - sourceReference
+      - supersedesRevision
+    CorrectionResponse:
+      type: object
+      properties:
+        idempotentReplay:
+          type: boolean
+        observation:
+          $ref: "#/components/schemas/SalesHistoryObservation"
     CostRevisionRequest:
       type: object
       properties:
@@ -11613,6 +13729,165 @@ components:
             type: string
       required:
       - codes
+    CutoverApprovalRequest:
+      type: object
+      properties:
+        confirmed:
+          type: boolean
+        previewSha256:
+          type: string
+    CutoverApprovalView:
+      type: object
+      properties:
+        approvalId:
+          type: string
+          format: uuid
+        approvedAt:
+          type: string
+          format: date-time
+        idempotentReplay:
+          type: boolean
+        previewSha256:
+          type: string
+        runId:
+          type: string
+          format: uuid
+        scopeSha256:
+          type: string
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+    DataImportEventDelivery:
+      type: object
+      properties:
+        attemptCount:
+          type: integer
+          format: int32
+        businessStatus:
+          type: string
+        claimVersion:
+          type: integer
+          format: int64
+        deliveryStatus:
+          type: string
+        eventId:
+          type: string
+          format: uuid
+        lastErrorCode:
+          type: string
+        nextAttemptAt:
+          type: string
+          format: date-time
+        parkedAt:
+          type: string
+          format: date-time
+        publishedAt:
+          type: string
+          format: date-time
+        runId:
+          type: string
+          format: uuid
+        sourceFingerprint:
+          type: string
+    DataImportEventRedriveRequest:
+      type: object
+      properties:
+        evidenceReference:
+          type: string
+          maxLength: 256
+          minLength: 0
+        expectedAttemptCount:
+          type: integer
+          format: int32
+          minimum: 0
+        expectedClaimVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 0
+        requestId:
+          type: string
+          format: uuid
+        sourceFingerprint:
+          type: string
+          minLength: 1
+          pattern: "[0-9a-f]{64}"
+      required:
+      - evidenceReference
+      - expectedAttemptCount
+      - expectedClaimVersion
+      - reason
+      - requestId
+      - sourceFingerprint
+    DataImportEventRedriveResult:
+      type: object
+      properties:
+        attemptCount:
+          type: integer
+          format: int32
+        claimVersion:
+          type: integer
+          format: int64
+        eventId:
+          type: string
+          format: uuid
+        lastErrorCode:
+          type: string
+        nextAttemptAt:
+          type: string
+          format: date-time
+        publishedAt:
+          type: string
+          format: date-time
+        requestId:
+          type: string
+          format: uuid
+        sourceFingerprint:
+          type: string
+        state:
+          type: string
+    DataImportSource:
+      type: object
+      properties:
+        displayName:
+          type: string
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        kind:
+          type: string
+          enum:
+          - POS
+          - ERP
+          - SPREADSHEET
+          - MANUAL_EXPORT
+          - OTHER
+        organizationId:
+          type: string
+          format: uuid
+        storeId:
+          type: string
+          format: uuid
     DateMarkingRequest:
       type: object
       properties:
@@ -12276,6 +14551,28 @@ components:
       - hasMore
       - items
       - nextCursor
+    ImportMapping:
+      type: object
+      properties:
+        dateFormat:
+          type: string
+          enum:
+          - NONE
+          - ISO_8601
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+        ignoredColumns:
+          type: array
+          items:
+            type: string
+          uniqueItems: true
+        quantityFormat:
+          type: string
+          enum:
+          - NONE
+          - INTEGER_EA
     IntentInspectionResponse:
       type: object
       properties:
@@ -12668,6 +14965,50 @@ components:
       - email
       - reason
       - storeGrants
+    IssuePage:
+      type: object
+      properties:
+        blockingCount:
+          type: integer
+          format: int32
+        hasMore:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueView"
+        nextAfterIssueId:
+          type: string
+          format: uuid
+        runId:
+          type: string
+          format: uuid
+        validationRevision:
+          type: integer
+          format: int32
+        warningCount:
+          type: integer
+          format: int32
+    IssueView:
+      type: object
+      properties:
+        code:
+          type: string
+        fieldKey:
+          type: string
+        id:
+          type: string
+          format: uuid
+        recordNumber:
+          type: integer
+          format: int32
+        recordedAt:
+          type: string
+          format: date-time
+        safeMessage:
+          type: string
+        severity:
+          type: string
     JsonNode:
       type: object
       properties:
@@ -13038,6 +15379,57 @@ components:
       - statusProvenance
       - updatedAt
       - version
+    MappingRequest:
+      type: object
+      properties:
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/ColumnMapping"
+        dateFormat:
+          type: string
+          enum:
+          - NONE
+          - ISO_8601
+        quantityFormat:
+          type: string
+          enum:
+          - NONE
+          - INTEGER_EA
+    MappingView:
+      type: object
+      properties:
+        mapping:
+          $ref: "#/components/schemas/ImportMapping"
+        mappingRevision:
+          type: integer
+          format: int32
+        mappingSha256:
+          type: string
+        runId:
+          type: string
+          format: uuid
+        schemaVersion:
+          type: integer
+          format: int32
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
     MemberPage:
       type: object
       properties:
@@ -13147,6 +15539,7 @@ components:
           - HOLD
           - RELEASE_HOLD
           - SALE
+          - OPENING_BALANCE
           - VERIFY_ZERO
           - RECONCILE
           - REMEDIATE
@@ -13174,6 +15567,38 @@ components:
       - positionVersion
       - reason
       - recordedAt
+    ObservationPage:
+      type: object
+      properties:
+        asKnownAt:
+          type: string
+          format: date-time
+        fromDate:
+          type: string
+          format: date
+        hasMore:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SalesHistoryObservation"
+        kind:
+          type: string
+          enum:
+          - DAILY_SALES
+          - AVAILABILITY
+        nextAfterDate:
+          type: string
+          format: date
+        nextAfterId:
+          type: string
+          format: uuid
+        storeId:
+          type: string
+          format: uuid
+        toDate:
+          type: string
+          format: date
     OnboardingRequest:
       type: object
       properties:
@@ -13187,6 +15612,20 @@ components:
       required:
       - name
       - requestId
+    OpeningCountEvidence:
+      type: object
+      properties:
+        completePhysicalScope:
+          type: boolean
+        cutoverAt:
+          type: string
+          format: date-time
+        sourceDocumentReference:
+          type: string
+        sourceDocumentType:
+          type: string
+      required:
+      - cutoverAt
     OperatorClassificationConfirmationDetails:
       type: object
       properties:
@@ -13396,6 +15835,8 @@ components:
             - MANAGE_INVENTORY_ALLOCATIONS
             - RECONCILE_INVENTORY
             - REMEDIATE_INVENTORY
+            - PREPARE_DATA_IMPORT
+            - APPROVE_CUTOVER
         organization:
           $ref: "#/components/schemas/OrganizationResponse"
         organizationActions:
@@ -13411,6 +15852,7 @@ components:
             - MANAGE_CATALOG
             - MANAGE_FOOD_SAFETY_POLICY
             - RECORD_LOT_SAFETY_EVIDENCE
+            - MANAGE_DATA_IMPORTS
         storeGrants:
           type: array
           items:
@@ -13504,6 +15946,128 @@ components:
       - operation
       - payload
       - prepareId
+    PreviewPage:
+      type: object
+      properties:
+        createCount:
+          type: integer
+          format: int32
+        hasMore:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewRowView"
+        manifestJson:
+          type: string
+        mappingRevision:
+          type: integer
+          format: int32
+        nextAfterRecordNumber:
+          type: integer
+          format: int32
+        normalizedSha256:
+          type: string
+        previewId:
+          type: string
+          format: uuid
+        previewSha256:
+          type: string
+        recordCount:
+          type: integer
+          format: int32
+        reuseCount:
+          type: integer
+          format: int32
+        runId:
+          type: string
+          format: uuid
+        validationRevision:
+          type: integer
+          format: int32
+        warningCount:
+          type: integer
+          format: int32
+    PreviewRequest:
+      type: object
+      properties:
+        openingCountEvidence:
+          $ref: "#/components/schemas/OpeningCountEvidence"
+        storeCreationMode:
+          type: string
+          enum:
+          - IMPORT_ONBOARDING
+    PreviewRowView:
+      type: object
+      properties:
+        canonicalSha256:
+          type: string
+        canonicalValues:
+          type: object
+          additionalProperties:
+            type: string
+        plannedAction:
+          type: string
+        recordNumber:
+          type: integer
+          format: int32
+        resolution:
+          type: object
+          additionalProperties: {}
+    PreviewView:
+      type: object
+      properties:
+        createCount:
+          type: integer
+          format: int32
+        manifestJson:
+          type: string
+        mappingRevision:
+          type: integer
+          format: int32
+        normalizedSha256:
+          type: string
+        previewId:
+          type: string
+          format: uuid
+        previewSha256:
+          type: string
+        recordCount:
+          type: integer
+          format: int32
+        reuseCount:
+          type: integer
+          format: int32
+        runId:
+          type: string
+          format: uuid
+        schemaVersion:
+          type: integer
+          format: int32
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+        validationRevision:
+          type: integer
+          format: int32
+        warningCount:
+          type: integer
+          format: int32
     ProductPage:
       type: object
       properties:
@@ -13537,6 +16101,7 @@ components:
             - MANAGE_CATALOG
             - MANAGE_FOOD_SAFETY_POLICY
             - RECORD_LOT_SAFETY_EVIDENCE
+            - MANAGE_DATA_IMPORTS
         archivedAt:
           type:
           - string
@@ -14092,6 +16657,32 @@ components:
       required:
       - provenance
       - requestId
+    RegisterSourceRequest:
+      type: object
+      properties:
+        displayName:
+          type: string
+          maxLength: 160
+          minLength: 0
+        kind:
+          type: string
+          enum:
+          - POS
+          - ERP
+          - SPREADSHEET
+          - MANUAL_EXPORT
+          - OTHER
+        sourceKey:
+          type: string
+          maxLength: 128
+          minLength: 0
+        storeId:
+          type: string
+          format: uuid
+      required:
+      - displayName
+      - kind
+      - sourceKey
     RegistrationResponse:
       type: object
       properties:
@@ -14274,6 +16865,269 @@ components:
       - reason
       - role
       - version
+    RunPage:
+      type: object
+      properties:
+        hasMore:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunSummary"
+    RunSummary:
+      type: object
+      properties:
+        blockingCount:
+          type: integer
+          format: int32
+        createdAt:
+          type: string
+          format: date-time
+        dataset:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+        fileName:
+          type: string
+        runId:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+          format: uuid
+        sourceName:
+          type: string
+        sourceRecordCount:
+          type: integer
+          format: int32
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+        storeId:
+          type: string
+          format: uuid
+        storeName:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        warningCount:
+          type: integer
+          format: int32
+    RunView:
+      type: object
+      properties:
+        blockingCount:
+          type: integer
+          format: int32
+        createdAt:
+          type: string
+          format: date-time
+        dataset:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+        delimiter:
+          type: string
+        failureCode:
+          type: string
+        fileName:
+          type: string
+        fileRetained:
+          type: boolean
+        fileSize:
+          type: integer
+          format: int32
+        hasMore:
+          type: boolean
+        headers:
+          type: array
+          items:
+            type: string
+        mappingRevision:
+          type: integer
+          format: int32
+        nextAfterRecordNumber:
+          type: integer
+          format: int32
+        previewConfirmed:
+          type: boolean
+        previewSha256:
+          type: string
+        reconciliationRunId:
+          type: string
+          format: uuid
+        retryStatus:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/StagedRowResponse"
+        runId:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+          format: uuid
+        sourceRecordCount:
+          type: integer
+          format: int32
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+        storeId:
+          type: string
+          format: uuid
+        updatedAt:
+          type: string
+          format: date-time
+        validationRevision:
+          type: integer
+          format: int32
+        version:
+          type: integer
+          format: int64
+        warningCount:
+          type: integer
+          format: int32
+    SalesHistoryObservation:
+      type: object
+      properties:
+        businessDate:
+          type: string
+          format: date
+        correctedByUserId:
+          type: string
+          format: uuid
+        correctionReason:
+          type: string
+        id:
+          type: string
+          format: uuid
+        inStockFlag:
+          type: boolean
+        kind:
+          type: string
+          enum:
+          - DAILY_SALES
+          - AVAILABILITY
+        knownAt:
+          type: string
+          format: date-time
+        organizationId:
+          type: string
+          format: uuid
+        productId:
+          type: string
+          format: uuid
+        quality:
+          type: string
+          enum:
+          - SOURCE_REPORTED
+          - CORRECTED
+        revision:
+          type: integer
+          format: int32
+        soldQuantity:
+          type: integer
+          format: int64
+        sourceFileId:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+          format: uuid
+        sourceIdentityId:
+          type: string
+          format: uuid
+        sourceMappingRevision:
+          type: integer
+          format: int32
+        sourceNormalizedSha256:
+          type: string
+        sourceProvenanceRevision:
+          type: integer
+          format: int32
+        sourceRawSha256:
+          type: string
+        sourceRecordNumber:
+          type: integer
+          format: int32
+        sourceReference:
+          type: string
+        sourceRunId:
+          type: string
+          format: uuid
+        sourceSchemaVersion:
+          type: integer
+          format: int32
+        storeId:
+          type: string
+          format: uuid
+        storeTimezone:
+          type: string
+        supersedesRevision:
+          type: integer
+          format: int32
     ScheduledRevisionCancellationResolutionRequest:
       type: object
       properties:
@@ -14391,6 +17245,15 @@ components:
       - supplierReference
       - updatedAt
       - version
+    SourcePage:
+      type: object
+      properties:
+        hasMore:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DataImportSource"
     SourceTracePage:
       type: object
       properties:
@@ -14418,6 +17281,18 @@ components:
       - items
       - lotId
       - visibilityScope
+    StagedRowResponse:
+      type: object
+      properties:
+        recordNumber:
+          type: integer
+          format: int32
+        values:
+          type: object
+          additionalProperties:
+            type: string
+        valuesSha256:
+          type: string
     StockCommandRequest:
       type: object
       properties:
@@ -14686,6 +17561,8 @@ components:
             - MANAGE_INVENTORY_ALLOCATIONS
             - RECONCILE_INVENTORY
             - REMEDIATE_INVENTORY
+            - PREPARE_DATA_IMPORT
+            - APPROVE_CUTOVER
         role:
           type: string
           enum:
@@ -14739,6 +17616,8 @@ components:
             - MANAGE_INVENTORY_ALLOCATIONS
             - RECONCILE_INVENTORY
             - REMEDIATE_INVENTORY
+            - PREPARE_DATA_IMPORT
+            - APPROVE_CUTOVER
         city:
           type:
           - string
@@ -14755,8 +17634,17 @@ components:
         id:
           type: string
           format: uuid
+        importOnboarding:
+          type: boolean
+          description: True only when this store was explicitly created through import
+            onboarding
         name:
           type: string
+        physicalConfigurationRequired:
+          type: boolean
+          description: "True until an imported store has at least one active physical\
+            \ storage location; this is configuration progress, not an availability\
+            \ claim"
         postalCode:
           type:
           - string
@@ -14778,11 +17666,67 @@ components:
       - countryCode
       - createdAt
       - id
+      - importOnboarding
       - name
+      - physicalConfigurationRequired
       - postalCode
       - updatedAt
       - version
       - zoneId
+    TemplateFieldView:
+      type: object
+      properties:
+        key:
+          type: string
+        kind:
+          type: string
+        required:
+          type: boolean
+    TemplateView:
+      type: object
+      properties:
+        csvHeader:
+          type: string
+        dataset:
+          type: string
+          enum:
+          - STORES
+          - PRODUCTS
+          - LOTS
+          - OPENING_STOCK
+          - DAILY_SALES
+          - AVAILABILITY
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateFieldView"
+        headers:
+          type: array
+          items:
+            type: string
+        maximumColumnCount:
+          type: integer
+          format: int32
+        maximumFieldCodePoints:
+          type: integer
+          format: int32
+        maximumRecordCount:
+          type: integer
+          format: int32
+        maximumUploadBytes:
+          type: integer
+          format: int32
+        optionalFields:
+          type: array
+          items:
+            type: string
+        requiredFields:
+          type: array
+          items:
+            type: string
+        schemaVersion:
+          type: integer
+          format: int32
     TransferActiveReturn:
       type: object
       properties:
@@ -14910,6 +17854,8 @@ components:
             - MANAGE_INVENTORY_ALLOCATIONS
             - RECONCILE_INVENTORY
             - REMEDIATE_INVENTORY
+            - PREPARE_DATA_IMPORT
+            - APPROVE_CUTOVER
         historicalSettlementActions:
           type: array
           items:
@@ -14950,6 +17896,8 @@ components:
             - MANAGE_INVENTORY_ALLOCATIONS
             - RECONCILE_INVENTORY
             - REMEDIATE_INVENTORY
+            - PREPARE_DATA_IMPORT
+            - APPROVE_CUTOVER
       required:
       - canConfirmPhysicalReturn
       - canReceivePhysicalSettlement
@@ -16147,6 +19095,13 @@ components:
       - reason
       - version
       - zoneId
+    UploadResponse:
+      type: object
+      properties:
+        idempotentReplay:
+          type: boolean
+        run:
+          $ref: "#/components/schemas/RunView"
     UserResponse:
       type: object
       properties:
@@ -16162,6 +19117,44 @@ components:
       - createdAt
       - email
       - id
+    ValidationResult:
+      type: object
+      properties:
+        blockingCount:
+          type: integer
+          format: int32
+        canCreatePreview:
+          type: boolean
+        runId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - UPLOADED
+          - SCANNED
+          - MAPPED
+          - VALIDATING
+          - VALIDATED
+          - VALIDATED_WITH_WARNINGS
+          - PREVIEWED
+          - READY_TO_COMMIT
+          - COMMITTING
+          - COMMITTED
+          - RECONCILED
+          - REJECTED
+          - FAILED_RECOVERABLE
+          - FAILED_TERMINAL
+          - ABORTED
+        validatedRecordCount:
+          type: integer
+          format: int32
+        validationRevision:
+          type: integer
+          format: int32
+        warningCount:
+          type: integer
+          format: int32
     VersionedReason:
       type: object
       properties:

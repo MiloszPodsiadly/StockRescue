@@ -105,6 +105,8 @@ public class StoreController {
                                 @Schema(types = {"string", "null"}, requiredMode = Schema.RequiredMode.REQUIRED) String countryCode,
                                 @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String zoneId,
                                 @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean active,
+                                @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "True only when this store was explicitly created through import onboarding") boolean importOnboarding,
+                                @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "True until an imported store has at least one active physical storage location; this is configuration progress, not an availability claim") boolean physicalConfigurationRequired,
                                 @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long version,
                                 @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Instant createdAt,
                                 @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Instant updatedAt,
@@ -112,7 +114,8 @@ public class StoreController {
         static StoreResponse from(StoreService.View view) {
             var store = view.store();
             var data = store.data();
-            return new StoreResponse(store.id(), data.code(), data.name(), data.addressLine1(), data.city(), data.postalCode(), data.countryCode(), data.zoneId(), store.active(), store.version(), store.createdAt(), store.updatedAt(), view.allowedActions());
+            return new StoreResponse(store.id(), data.code(), data.name(), data.addressLine1(), data.city(), data.postalCode(), data.countryCode(), data.zoneId(), store.active(),
+                    store.importOnboarding(), store.physicalConfigurationRequired(), store.version(), store.createdAt(), store.updatedAt(), view.allowedActions());
         }
     }
 }

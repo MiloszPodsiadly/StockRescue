@@ -85,8 +85,9 @@ function problemMessage(error: ApiError): string {
   }
 }
 
-export function requestSignal(signal?: AbortSignal): AbortSignal {
-  return signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000)
+export function requestSignal(signal?: AbortSignal, timeoutMs = 8000): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
 export async function csrf(signal?: AbortSignal, refresh = false) {

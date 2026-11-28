@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import com.stockrescue.inventory.persistence.InventoryOutboxRepository;
 import com.stockrescue.inventory.persistence.InventoryOutboxRedriveRepository;
+import com.stockrescue.dataimports.persistence.DataImportOutboxRepository;
 import com.stockrescue.transfers.persistence.TransferOutboxRepository;
 import com.stockrescue.transfers.persistence.TransferOutboxRedriveRepository;
 import com.stockrescue.transfers.persistence.TransferRepository;
@@ -57,9 +58,16 @@ public class InventoryMessagingMetrics {
     private final Counter transferDeferred;
     private final Counter transferDuplicates;
     private final Counter transferRedriveClaims;
+    private final Counter dataImportClaims;
+    private final Counter dataImportPublished;
+    private final Counter dataImportSendErrors;
+    private final Counter dataImportApplied;
+    private final Counter dataImportDuplicates;
+    private final Counter dataImportStaleClaims;
 
     public InventoryMessagingMetrics(MeterRegistry registry,InventoryOutboxRepository outbox,
             InventoryOutboxRedriveRepository redrives,
+            DataImportOutboxRepository dataImportOutbox,
             TransferOutboxRepository transferOutbox,TransferOutboxRedriveRepository transferRedrives,
             TransferRepository transfers,
             @Value("${stockrescue.inventory.messaging.consumer-name}") String consumerName) {
@@ -81,6 +89,12 @@ public class InventoryMessagingMetrics {
         transferDeferred=Counter.builder("stockrescue.transfer.consumer.deferred").register(registry);
         transferDuplicates=Counter.builder("stockrescue.transfer.consumer.duplicates").register(registry);
         transferRedriveClaims=Counter.builder("stockrescue.transfer.outbox.redrive.claims").register(registry);
+        dataImportClaims=Counter.builder("stockrescue.data-import.outbox.claims").register(registry);
+        dataImportPublished=Counter.builder("stockrescue.data-import.outbox.published").register(registry);
+        dataImportSendErrors=Counter.builder("stockrescue.data-import.outbox.errors").register(registry);
+        dataImportApplied=Counter.builder("stockrescue.data-import.consumer.applied").register(registry);
+        dataImportDuplicates=Counter.builder("stockrescue.data-import.consumer.duplicates").register(registry);
+        dataImportStaleClaims=Counter.builder("stockrescue.data-import.outbox.stale.claims").register(registry);
         for(var category:InventoryConsumerFailure.Category.values()) {
             failuresByCategory.put(category,Counter.builder("stockrescue.inventory.consumer.failures")
                     .tag("category",category.name()).register(registry));
@@ -116,6 +130,11 @@ public class InventoryMessagingMetrics {
                 TransferOutboxRedriveRepository::oldestUnresolvedParkedSeconds);
         registry.gauge("stockrescue.transfer.outbox.redrive.attempts.total",transferRedrives,
                 TransferOutboxRedriveRepository::totalRedriveAttempts);
+        registry.gauge("stockrescue.data-import.outbox.pending",dataImportOutbox,DataImportOutboxRepository::pendingCount);
+        registry.gauge("stockrescue.data-import.outbox.parked",dataImportOutbox,DataImportOutboxRepository::parkedCount);
+        registry.gauge("stockrescue.data-import.outbox.attempts.total",dataImportOutbox,DataImportOutboxRepository::totalAttempts);
+        Gauge.builder("stockrescue.data-import.outbox.oldest.pending.seconds",dataImportOutbox,
+                DataImportOutboxRepository::oldestPendingSeconds).register(registry);
         registry.gauge("stockrescue.transfer.in_transit.oldest.seconds",transfers,TransferRepository::oldestInTransitSeconds);
         registry.gauge("stockrescue.transfer.custody.ledger.mismatches",transfers,TransferRepository::custodyLedgerMismatchCount);
     }
@@ -130,6 +149,13 @@ public class InventoryMessagingMetrics {
     public void transferDeferred() { transferDeferred.increment(); }
     public void transferDuplicate() { transferDuplicates.increment(); }
     public void transferRedriveClaimed(long count) { transferRedriveClaims.increment(count); }
+    public void dataImportClaimed(long count) { dataImportClaims.increment(count); }
+    public void dataImportPublished() { dataImportPublished.increment(); }
+    public void dataImportSendError() { dataImportSendErrors.increment(); }
+    public void dataImportApplied() { dataImportApplied.increment(); }
+    public void dataImportDuplicate() { dataImportDuplicates.increment(); }
+    public void dataImportStaleClaim() { dataImportStaleClaims.increment(); }
+    public double dataImportHandledCount() { return dataImportApplied.count()+dataImportDuplicates.count(); }
     public void applied() { applied.increment(); }
     public void stale() { stale.increment(); }
     public void duplicate() { duplicates.increment(); }

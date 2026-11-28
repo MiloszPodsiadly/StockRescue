@@ -1,0 +1,22 @@
+{
+  "eventId": "67c01235-63a2-4e5f-a78a-27824b090ae2",
+  "eventType": "ImportActivated",
+  "schemaVersion": 1,
+  "occurredAt": "2026-11-27T20:30:00Z",
+  "tenantId": "c9045a49-5f40-494d-a92e-b3f84d3798ca",
+  "aggregateType": "DATA_IMPORT_RUN",
+  "aggregateId": "b934bed5-2ed5-417a-aa20-0e64daec0a34",
+  "aggregateVersion": 8,
+  "correlationId": "import-cutover-2026-11-27",
+  "causationId": "838eb038-1321-4389-8216-2a42a5087180",
+  "dataClassification": "INTERNAL",
+  "data": {
+    "activationId": "a6641b75-c538-4f10-a5cb-b47f4de5ebf0",
+    "dataset": "OPENING_STOCK",
+    "storeId": "9b35e42a-2818-4a09-85ee-2956db1e7320",
+    "manifestId": "65e30a86-8613-47f6-a77c-6ff47d2036b2",
+    "acceptedRowCount": 128,
+    "previewSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "scopeSha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+  }
+}

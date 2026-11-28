@@ -26,6 +26,7 @@ public class FoodSafetyPolicyService {
         // The exclusive authority lock serializes policy appends and membership changes in organization-first order.
         var administrator=access.requireOrganizationAction(actor,org,OrganizationAction.MANAGE_FOOD_SAFETY_POLICY,true);
         if (category==null || temperature==null || request==null || review==null) throw new CatalogFailure(CatalogFailure.Kind.INVALID_POLICY);
+        policies.lockScope(org,category,temperature);
         var recorded=policies.receipt(org,actor,request);
         if (recorded.isPresent()) {
             if (!MessageDigest.isEqual(recorded.orElseThrow().digest(),review.fingerprint(category,temperature))) throw new CatalogFailure(CatalogFailure.Kind.CONFLICT);

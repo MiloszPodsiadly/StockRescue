@@ -2210,13 +2210,14 @@ class InventoryCommandsTest extends InfrastructureTestBase {
                 StoreAction.QUARANTINE_STOCK,StoreAction.RECORD_SALE,StoreAction.READ_TRANSFERS,StoreAction.REQUEST_TRANSFER,
                 StoreAction.APPROVE_TRANSFER,StoreAction.PICK_TRANSFER,StoreAction.DISPATCH_TRANSFER,StoreAction.CANCEL_TRANSFER,
                 StoreAction.REQUEST_TRANSFER_RETURN,StoreAction.MANAGE_TRANSFER_DISCREPANCIES,
-                StoreAction.MANAGE_INVENTORY_ALLOCATIONS,StoreAction.RECONCILE_INVENTORY);
+                StoreAction.MANAGE_INVENTORY_ALLOCATIONS,StoreAction.RECONCILE_INVENTORY,
+                StoreAction.PREPARE_DATA_IMPORT,StoreAction.APPROVE_CUTOVER);
         assertThat(access.permissions(f.manager,f.org).storeGrants().getFirst().actions()).doesNotContain(StoreAction.REMEDIATE_INVENTORY);
         assertThat(access.permissions(f.operator,f.org).storeGrants().getFirst().actions()).containsExactly(
                 StoreAction.READ_STORE,StoreAction.REGISTER_SOURCE_EVIDENCE,StoreAction.READ_INVENTORY,StoreAction.RECEIVE_STOCK,
                 StoreAction.RESERVE_STOCK,StoreAction.RELEASE_RESERVATION,StoreAction.RECORD_SALE,StoreAction.READ_TRANSFERS,
                 StoreAction.REQUEST_TRANSFER,StoreAction.PICK_TRANSFER,StoreAction.DISPATCH_TRANSFER,
-                StoreAction.REQUEST_TRANSFER_RETURN,StoreAction.QUARANTINE_STOCK);
+                StoreAction.REQUEST_TRANSFER_RETURN,StoreAction.QUARANTINE_STOCK,StoreAction.PREPARE_DATA_IMPORT);
         assertThat(access.permissions(f.analyst,f.org).storeGrants().getFirst().actions())
                 .containsExactly(StoreAction.READ_STORE,StoreAction.READ_INVENTORY,StoreAction.READ_TRANSFERS);
         var received=receive(4);

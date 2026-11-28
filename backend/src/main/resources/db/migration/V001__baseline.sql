@@ -95,6 +95,7 @@ CREATE TABLE stockrescue.store (
     postal_code VARCHAR(20),
     country_code VARCHAR(2) CHECK (country_code ~ '^[A-Z]{2}$'),
     zone_id VARCHAR(100) NOT NULL,
+    import_onboarding BOOLEAN NOT NULL DEFAULT FALSE,
     active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK (updated_at >= created_at),
@@ -1305,6 +1306,7 @@ CREATE TABLE stockrescue.stock_position (
     CONSTRAINT stock_position_initialization_version CHECK ((initialization_state='NOT_INITIALIZED')=(version=0)),
     CONSTRAINT stock_position_identity UNIQUE (org_id,store_id,location_id,lot_id),
     CONSTRAINT stock_position_scope UNIQUE (org_id,store_id,id),
+    CONSTRAINT stock_position_count_identity UNIQUE (org_id,store_id,id,location_id,product_id,lot_id),
     CONSTRAINT stock_position_location_fk FOREIGN KEY (org_id,store_id,location_id)
         REFERENCES stockrescue.storage_location(org_id,store_id,id) ON DELETE RESTRICT,
     CONSTRAINT stock_position_lot_fk FOREIGN KEY (org_id,product_id,lot_id)
@@ -1349,7 +1351,7 @@ CREATE TABLE stockrescue.inventory_command_receipt (
     actor_user_id UUID NOT NULL,
     membership_id UUID NOT NULL,
     operation VARCHAR(24) NOT NULL CHECK (operation IN
-        ('RECEIVE','RESERVE','RELEASE','ADJUST','WRITE_OFF','QUARANTINE','HOLD','RELEASE_HOLD','SALE','VERIFY_ZERO','RECONCILE','REMEDIATE',
+        ('RECEIVE','RESERVE','RELEASE','ADJUST','WRITE_OFF','QUARANTINE','HOLD','RELEASE_HOLD','SALE','OPENING_BALANCE','VERIFY_ZERO','RECONCILE','REMEDIATE',
          'TRANSFER_RESERVE','TRANSFER_RELEASE','TRANSFER_OUT','TRANSFER_IN','TRANSFER_RETURN')),
     request_id UUID NOT NULL,
     payload_digest BYTEA NOT NULL CHECK (octet_length(payload_digest)=32),
@@ -1610,6 +1612,7 @@ CREATE TABLE stockrescue.inventory_outbox_delivery (
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(next_attempt_at)),
     lease_owner UUID,
     lease_until TIMESTAMPTZ,
+    redrive_request_id UUID,
     published_at TIMESTAMPTZ CHECK (published_at IS NULL OR isfinite(published_at)),
     last_error_code VARCHAR(64) CHECK (last_error_code IS NULL OR last_error_code ~ '^[A-Z][A-Z0-9_]{0,63}$'),
     CONSTRAINT outbox_delivery_lease CHECK ((lease_owner IS NULL)=(lease_until IS NULL) AND (lease_until IS NULL OR isfinite(lease_until))),
@@ -3798,6 +3801,1758 @@ CREATE TRIGGER transfer_change_projection_no_delete BEFORE DELETE ON stockrescue
 CREATE TRIGGER transfer_change_projection_no_truncate BEFORE TRUNCATE ON stockrescue.transfer_change_projection
     FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
 
+-- Durable data-import foundation. Source IDs are external identity, never display labels or filenames.
+ALTER TABLE stockrescue.audit_entry ADD CONSTRAINT audit_entry_org_scoped_identity UNIQUE (org_id,id);
+
+CREATE TABLE stockrescue.data_import_storage_usage (
+    org_id UUID PRIMARY KEY REFERENCES stockrescue.organization(id) ON DELETE RESTRICT,
+    raw_bytes BIGINT NOT NULL DEFAULT 0 CHECK (raw_bytes BETWEEN 0 AND 1073741824),
+    staged_bytes BIGINT NOT NULL DEFAULT 0 CHECK (staged_bytes BETWEEN 0 AND 2147483648),
+    preview_bytes BIGINT NOT NULL DEFAULT 0 CHECK (preview_bytes BETWEEN 0 AND 2147483648),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(updated_at))
+);
+
+CREATE TABLE stockrescue.data_import_source (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    store_id UUID,
+    source_key VARCHAR(128) COLLATE "C" NOT NULL,
+    source_kind VARCHAR(24) NOT NULL CHECK (source_kind IN ('POS','ERP','SPREADSHEET','MANUAL_EXPORT','OTHER')),
+    display_name VARCHAR(160) NOT NULL,
+    audit_entry_id UUID NOT NULL,
+    created_by_membership_id UUID NOT NULL,
+    created_by_user_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    CONSTRAINT data_import_source_scope UNIQUE (org_id,id,store_id),
+    CONSTRAINT data_import_source_org_identity UNIQUE (org_id,id),
+    CONSTRAINT data_import_source_store_fk FOREIGN KEY (org_id,store_id)
+        REFERENCES stockrescue.store(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_source_actor_fk FOREIGN KEY (org_id,created_by_membership_id,created_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_source_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_source_key_valid CHECK (source_key=btrim(source_key) AND length(source_key) BETWEEN 1 AND 128
+        AND source_key !~ '[[:cntrl:]]'),
+    CONSTRAINT data_import_source_name_valid CHECK (display_name=btrim(display_name) AND length(display_name) BETWEEN 1 AND 160
+        AND display_name !~ '[[:cntrl:]]')
+);
+CREATE UNIQUE INDEX data_import_source_org_key_unique ON stockrescue.data_import_source(org_id,source_key) WHERE store_id IS NULL;
+CREATE UNIQUE INDEX data_import_source_store_key_unique ON stockrescue.data_import_source(org_id,store_id,source_key) WHERE store_id IS NOT NULL;
+CREATE FUNCTION stockrescue.guard_data_import_source_insert() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE audit_matches BOOLEAN;
+BEGIN
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.created_by_user_id AND a.resource_type='data-import-source' AND a.resource_id=NEW.id
+        AND a.action='IMPORT_SOURCE_REGISTERED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Import source registration requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    INSERT INTO stockrescue.data_import_storage_usage(org_id) VALUES (NEW.org_id) ON CONFLICT (org_id) DO NOTHING;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_source_insert_guard BEFORE INSERT ON stockrescue.data_import_source
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_source_insert();
+CREATE TRIGGER data_import_source_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_source
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_source_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_source
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_run (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    source_id UUID NOT NULL,
+    store_id UUID,
+    dataset_type VARCHAR(24) NOT NULL CHECK (dataset_type IN ('STORES','PRODUCTS','LOTS','OPENING_STOCK','DAILY_SALES','AVAILABILITY')),
+    status VARCHAR(28) NOT NULL DEFAULT 'UPLOADED' CHECK (status IN ('UPLOADED','SCANNED','MAPPED','VALIDATING',
+        'VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED',
+        'REJECTED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')),
+    retry_status VARCHAR(28) CHECK (retry_status IS NULL OR retry_status IN ('UPLOADED','SCANNED','MAPPED','VALIDATING',
+        'VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT','COMMITTING')),
+    mapping_revision INTEGER NOT NULL DEFAULT 0 CHECK (mapping_revision BETWEEN 0 AND 1000),
+    validation_revision INTEGER NOT NULL DEFAULT 0 CHECK (validation_revision BETWEEN 0 AND 1000),
+    preview_digest BYTEA CHECK (preview_digest IS NULL OR octet_length(preview_digest)=32),
+    reconciliation_run_id UUID,
+    source_record_count INTEGER NOT NULL DEFAULT 0 CHECK (source_record_count BETWEEN 0 AND 100000),
+    warning_count INTEGER NOT NULL DEFAULT 0 CHECK (warning_count BETWEEN 0 AND 100000),
+    blocking_count INTEGER NOT NULL DEFAULT 0 CHECK (blocking_count BETWEEN 0 AND 100000),
+    request_id UUID NOT NULL,
+    request_digest BYTEA NOT NULL CHECK (octet_length(request_digest)=32),
+    headers JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(headers)='array' AND jsonb_array_length(headers)<=100),
+    delimiter CHAR(1) CHECK (delimiter IS NULL OR delimiter IN (',',';')),
+    failure_code VARCHAR(64) CHECK (failure_code IS NULL OR failure_code ~ '^[A-Z][A-Z0-9_]{0,63}$'),
+    audit_entry_id UUID NOT NULL,
+    created_by_membership_id UUID NOT NULL,
+    created_by_user_id UUID NOT NULL,
+    version BIGINT NOT NULL DEFAULT 0 CHECK (version>=0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(updated_at)),
+    CONSTRAINT data_import_run_org_identity UNIQUE (org_id,id),
+    CONSTRAINT data_import_run_request_identity UNIQUE (org_id,created_by_user_id,request_id),
+    CONSTRAINT data_import_run_scope UNIQUE (org_id,id,store_id),
+    CONSTRAINT data_import_run_source_scope UNIQUE (org_id,id,source_id,dataset_type),
+    CONSTRAINT data_import_run_source_fk FOREIGN KEY (org_id,source_id)
+        REFERENCES stockrescue.data_import_source(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_run_store_fk FOREIGN KEY (org_id,store_id)
+        REFERENCES stockrescue.store(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_run_actor_fk FOREIGN KEY (org_id,created_by_membership_id,created_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_run_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_run_reconciliation_fk FOREIGN KEY (org_id,store_id,reconciliation_run_id)
+        REFERENCES stockrescue.inventory_reconciliation_run(org_id,store_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_run_retry_state CHECK ((status='FAILED_RECOVERABLE')=(retry_status IS NOT NULL)),
+    CONSTRAINT data_import_run_preview_state CHECK (status NOT IN ('PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED')
+        OR (preview_digest IS NOT NULL AND mapping_revision>0)),
+    CONSTRAINT data_import_run_reconciliation_state CHECK ((status='RECONCILED')=(reconciliation_run_id IS NOT NULL)),
+    CONSTRAINT data_import_opening_store_required CHECK (dataset_type<>'OPENING_STOCK' OR store_id IS NOT NULL),
+    CONSTRAINT data_import_run_time_valid CHECK (updated_at>=created_at)
+);
+CREATE INDEX data_import_run_org_page_idx ON stockrescue.data_import_run(org_id,created_at DESC,id DESC);
+CREATE INDEX data_import_run_store_page_idx ON stockrescue.data_import_run(org_id,store_id,created_at DESC,id DESC);
+CREATE INDEX data_import_run_pending_activation_idx ON stockrescue.data_import_run(status,retry_status)
+    WHERE status IN ('READY_TO_COMMIT','COMMITTING')
+        OR (status='FAILED_RECOVERABLE' AND retry_status IN ('READY_TO_COMMIT','COMMITTING'));
+CREATE UNIQUE INDEX data_import_opening_in_progress_unique ON stockrescue.data_import_run(org_id,store_id)
+    WHERE dataset_type='OPENING_STOCK' AND status NOT IN ('COMMITTED','RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED');
+CREATE UNIQUE INDEX data_import_opening_activated_unique ON stockrescue.data_import_run(org_id,store_id)
+    WHERE dataset_type='OPENING_STOCK' AND status IN ('COMMITTED','RECONCILED');
+CREATE FUNCTION stockrescue.guard_data_import_run_insert() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE source_store UUID; audit_matches BOOLEAN;
+BEGIN
+    IF NEW.status<>'UPLOADED' OR NEW.version<>0 OR NEW.mapping_revision<>0 OR NEW.validation_revision<>0
+        OR NEW.preview_digest IS NOT NULL OR NEW.retry_status IS NOT NULL OR NEW.reconciliation_run_id IS NOT NULL
+        OR NEW.source_record_count<>0 OR NEW.headers<>'[]'::jsonb OR NEW.delimiter IS NOT NULL THEN
+        RAISE EXCEPTION 'Import runs begin as an unscanned upload' USING ERRCODE='23514';
+    END IF;
+    SELECT store_id INTO source_store FROM stockrescue.data_import_source
+        WHERE org_id=NEW.org_id AND id=NEW.source_id;
+    IF NOT FOUND OR (source_store IS NOT NULL AND source_store IS DISTINCT FROM NEW.store_id) THEN
+        RAISE EXCEPTION 'Import run must remain within its registered source scope' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.created_by_user_id AND a.resource_type='data-import-run' AND a.resource_id=NEW.id
+        AND a.action='IMPORT_RUN_CREATED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Import run creation requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_run_insert_guard BEFORE INSERT ON stockrescue.data_import_run
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_run_insert();
+
+CREATE TABLE stockrescue.data_import_file (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    original_filename VARCHAR(160) NOT NULL,
+    media_type VARCHAR(64) NOT NULL,
+    byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 1 AND 20971520),
+    raw_sha256 BYTEA NOT NULL CHECK (octet_length(raw_sha256)=32),
+    content BYTEA,
+    purged_at TIMESTAMPTZ CHECK (purged_at IS NULL OR isfinite(purged_at)),
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(uploaded_at)),
+    CONSTRAINT data_import_file_run_identity UNIQUE (org_id,run_id,id),
+    CONSTRAINT data_import_file_one_per_run UNIQUE (org_id,run_id),
+    CONSTRAINT data_import_file_content_retention CHECK ((content IS NOT NULL AND purged_at IS NULL AND octet_length(content)=byte_size)
+        OR (content IS NULL AND purged_at IS NOT NULL)),
+    CONSTRAINT data_import_file_name_valid CHECK (original_filename=btrim(original_filename)
+        AND length(original_filename) BETWEEN 1 AND 160 AND original_filename !~ '[[:cntrl:]]'),
+    CONSTRAINT data_import_file_type_valid CHECK (media_type=btrim(media_type) AND length(media_type) BETWEEN 1 AND 64
+        AND media_type !~ '[[:cntrl:]]'),
+    CONSTRAINT data_import_file_run_fk FOREIGN KEY (org_id,run_id)
+        REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT
+);
+CREATE INDEX data_import_file_run_idx ON stockrescue.data_import_file(org_id,run_id,uploaded_at,id);
+CREATE FUNCTION stockrescue.guard_data_import_file() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE current_status TEXT; existing_bytes BIGINT; used_bytes BIGINT;
+BEGIN
+    IF NEW.content IS NULL OR NEW.purged_at IS NOT NULL THEN
+        RAISE EXCEPTION 'New import files require retained source bytes' USING ERRCODE='23514';
+    END IF;
+    SELECT status INTO current_status FROM stockrescue.data_import_run
+        WHERE org_id=NEW.org_id AND id=NEW.run_id FOR UPDATE;
+    IF current_status IS DISTINCT FROM 'UPLOADED' THEN
+        RAISE EXCEPTION 'Files can be attached only before structural scanning' USING ERRCODE='23514';
+    END IF;
+    SELECT coalesce(sum(byte_size),0) INTO existing_bytes FROM stockrescue.data_import_file
+        WHERE org_id=NEW.org_id AND run_id=NEW.run_id;
+    IF existing_bytes+NEW.byte_size>20971520 THEN
+        RAISE EXCEPTION 'Import run exceeds the upload byte limit' USING ERRCODE='23514';
+    END IF;
+    SELECT raw_bytes INTO used_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=NEW.org_id FOR UPDATE;
+    IF NOT FOUND OR used_bytes+NEW.byte_size>1073741824 THEN
+        RAISE EXCEPTION 'Organization import storage quota exceeded' USING ERRCODE='23514';
+    END IF;
+    UPDATE stockrescue.data_import_storage_usage SET raw_bytes=raw_bytes+NEW.byte_size,updated_at=clock_timestamp()
+        WHERE org_id=NEW.org_id;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_file_insert_guard BEFORE INSERT ON stockrescue.data_import_file
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_file();
+CREATE FUNCTION stockrescue.guard_data_import_file_retention() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE current_status TEXT;
+BEGIN
+    IF TG_OP='DELETE' THEN
+        RAISE EXCEPTION 'Import file evidence cannot be deleted' USING ERRCODE='55000';
+    END IF;
+    SELECT status INTO current_status FROM stockrescue.data_import_run WHERE org_id=OLD.org_id AND id=OLD.run_id;
+    IF OLD.content IS NOT NULL AND NEW.content IS NULL AND OLD.purged_at IS NULL AND NEW.purged_at IS NOT NULL
+        AND NEW.purged_at>=OLD.uploaded_at+INTERVAL '90 days'
+        AND current_status IN ('COMMITTED','RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED')
+        AND (NEW.org_id,NEW.run_id,NEW.id,NEW.original_filename,NEW.media_type,NEW.byte_size,NEW.raw_sha256,NEW.uploaded_at)
+            IS NOT DISTINCT FROM (OLD.org_id,OLD.run_id,OLD.id,OLD.original_filename,OLD.media_type,OLD.byte_size,OLD.raw_sha256,OLD.uploaded_at) THEN
+        UPDATE stockrescue.data_import_storage_usage SET raw_bytes=raw_bytes-OLD.byte_size,updated_at=clock_timestamp()
+            WHERE org_id=OLD.org_id AND raw_bytes>=OLD.byte_size;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Import storage usage is inconsistent' USING ERRCODE='23514'; END IF;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Import file metadata and content are immutable outside retention' USING ERRCODE='55000';
+END;
+$$;
+CREATE TRIGGER data_import_file_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_file
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_file_retention();
+CREATE TRIGGER data_import_file_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_file
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_mapping_revision (
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 1000),
+    schema_version INTEGER NOT NULL CHECK (schema_version BETWEEN 1 AND 1000),
+    mapping JSONB NOT NULL CHECK (jsonb_typeof(mapping)='object' AND octet_length(mapping::text)<=262144),
+    mapping_sha256 BYTEA NOT NULL CHECK (octet_length(mapping_sha256)=32),
+    audit_entry_id UUID NOT NULL,
+    created_by_membership_id UUID NOT NULL,
+    created_by_user_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    PRIMARY KEY (org_id,run_id,revision),
+    CONSTRAINT data_import_mapping_actor_fk FOREIGN KEY (org_id,created_by_membership_id,created_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_mapping_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_mapping_run_fk FOREIGN KEY (org_id,run_id)
+        REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT
+);
+CREATE FUNCTION stockrescue.guard_data_import_mapping() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; active_revision INTEGER; audit_matches BOOLEAN;
+BEGIN
+    SELECT status,mapping_revision INTO run_status,active_revision FROM stockrescue.data_import_run
+        WHERE org_id=NEW.org_id AND id=NEW.run_id FOR UPDATE;
+    IF run_status NOT IN ('SCANNED','MAPPED','VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT')
+        OR NEW.revision<>active_revision+1 THEN
+        RAISE EXCEPTION 'Mapping revisions must advance from a remappable import state' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.created_by_user_id AND a.resource_type='data-import-mapping'
+        AND a.resource_id=NEW.run_id AND a.action='IMPORT_MAPPING_REVISED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Mapping revision requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_mapping_insert_guard BEFORE INSERT ON stockrescue.data_import_mapping_revision
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_mapping();
+CREATE TRIGGER data_import_mapping_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_mapping_revision
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_mapping_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_mapping_revision
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE FUNCTION stockrescue.jsonb_object_size(value JSONB) RETURNS INTEGER LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path=pg_catalog AS $$ SELECT count(*)::integer FROM jsonb_object_keys(value) $$;
+
+CREATE TABLE stockrescue.data_import_staging_row (
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    file_id UUID NOT NULL,
+    scan_generation INTEGER NOT NULL DEFAULT 1 CHECK (scan_generation=1),
+    record_number INTEGER NOT NULL CHECK (record_number BETWEEN 1 AND 100000),
+    raw_values JSONB CHECK (raw_values IS NULL OR (jsonb_typeof(raw_values)='object' AND stockrescue.jsonb_object_size(raw_values)<=100
+        AND octet_length(raw_values::text)<=2600000)),
+    raw_row_sha256 BYTEA NOT NULL CHECK (octet_length(raw_row_sha256)=32),
+    purged_at TIMESTAMPTZ CHECK (purged_at IS NULL OR isfinite(purged_at)),
+    staged_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(staged_at)),
+    PRIMARY KEY (org_id,run_id,file_id,scan_generation,record_number),
+    CONSTRAINT data_import_staging_file_fk FOREIGN KEY (org_id,run_id,file_id)
+        REFERENCES stockrescue.data_import_file(org_id,run_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_staging_retention CHECK ((raw_values IS NOT NULL AND purged_at IS NULL)
+        OR (raw_values IS NULL AND purged_at IS NOT NULL))
+);
+CREATE INDEX data_import_staging_page_idx ON stockrescue.data_import_staging_row(org_id,run_id,scan_generation,record_number,file_id);
+CREATE FUNCTION stockrescue.guard_data_import_staging_row() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE current_status TEXT; cell RECORD;
+BEGIN
+    IF NEW.raw_values IS NULL OR NEW.purged_at IS NOT NULL THEN
+        RAISE EXCEPTION 'New staging rows require retained parsed cells' USING ERRCODE='23514';
+    END IF;
+    SELECT status INTO current_status FROM stockrescue.data_import_run
+        WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
+    IF current_status IS DISTINCT FROM 'SCANNED' THEN
+        RAISE EXCEPTION 'Rows can be staged only after structural scanning' USING ERRCODE='23514';
+    END IF;
+    FOR cell IN SELECT value FROM jsonb_each(NEW.raw_values) LOOP
+        IF jsonb_typeof(cell.value)<>'string' OR char_length(cell.value #>> '{}')>4096 THEN
+            RAISE EXCEPTION 'Import cell type or length is invalid' USING ERRCODE='23514';
+        END IF;
+    END LOOP;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_staging_insert_guard BEFORE INSERT ON stockrescue.data_import_staging_row
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_staging_row();
+CREATE FUNCTION stockrescue.account_data_import_staging_usage() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE usage_row RECORD; used_bytes BIGINT;
+BEGIN
+    FOR usage_row IN SELECT org_id,sum(octet_length(raw_values::text))::bigint AS staged_delta FROM new_rows GROUP BY org_id LOOP
+        SELECT staged_bytes INTO used_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=usage_row.org_id FOR UPDATE;
+        IF NOT FOUND OR used_bytes+usage_row.staged_delta>2147483648 THEN
+            RAISE EXCEPTION 'Organization staged import storage quota exceeded' USING ERRCODE='23514';
+        END IF;
+        UPDATE stockrescue.data_import_storage_usage SET staged_bytes=staged_bytes+usage_row.staged_delta,updated_at=clock_timestamp()
+            WHERE org_id=usage_row.org_id;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Import storage usage is unavailable' USING ERRCODE='23514'; END IF;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER data_import_staging_usage AFTER INSERT ON stockrescue.data_import_staging_row
+    REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.account_data_import_staging_usage();
+CREATE FUNCTION stockrescue.guard_data_import_staging_retention() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE current_status TEXT; used_bytes BIGINT; row_bytes BIGINT;
+BEGIN
+    IF TG_OP='DELETE' THEN
+        RAISE EXCEPTION 'Import staging evidence cannot be deleted' USING ERRCODE='55000';
+    END IF;
+    SELECT status INTO current_status FROM stockrescue.data_import_run WHERE org_id=OLD.org_id AND id=OLD.run_id;
+    IF OLD.raw_values IS NOT NULL AND NEW.raw_values IS NULL AND OLD.purged_at IS NULL AND NEW.purged_at IS NOT NULL
+        AND NEW.purged_at>=OLD.staged_at+INTERVAL '365 days'
+        AND current_status IN ('COMMITTED','RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED')
+        AND (NEW.org_id,NEW.run_id,NEW.file_id,NEW.scan_generation,NEW.record_number,NEW.raw_row_sha256,NEW.staged_at)
+            IS NOT DISTINCT FROM (OLD.org_id,OLD.run_id,OLD.file_id,OLD.scan_generation,OLD.record_number,OLD.raw_row_sha256,OLD.staged_at) THEN
+        row_bytes:=octet_length(OLD.raw_values::text);
+        SELECT staged_bytes INTO used_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=OLD.org_id FOR UPDATE;
+        IF NOT FOUND OR used_bytes<row_bytes THEN RAISE EXCEPTION 'Import storage usage is inconsistent' USING ERRCODE='23514'; END IF;
+        UPDATE stockrescue.data_import_storage_usage SET staged_bytes=staged_bytes-row_bytes,updated_at=clock_timestamp()
+            WHERE org_id=OLD.org_id;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Import staging rows are immutable outside retention' USING ERRCODE='55000';
+END;
+$$;
+CREATE TRIGGER data_import_staging_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_staging_row
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_staging_retention();
+CREATE TRIGGER data_import_staging_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_staging_row
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_row_issue (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    validation_revision INTEGER NOT NULL CHECK (validation_revision BETWEEN 1 AND 1000),
+    issue_digest BYTEA NOT NULL CHECK (octet_length(issue_digest)=32),
+    file_id UUID NOT NULL,
+    scan_generation INTEGER,
+    record_number INTEGER,
+    field_key VARCHAR(128),
+    severity VARCHAR(8) NOT NULL CHECK (severity IN ('ERROR','WARNING')),
+    issue_code VARCHAR(64) NOT NULL CHECK (issue_code ~ '^[A-Z][A-Z0-9_]{0,63}$'),
+    safe_message VARCHAR(500) NOT NULL CHECK (safe_message=btrim(safe_message) AND length(safe_message) BETWEEN 1 AND 500
+        AND safe_message !~ '[[:cntrl:]]'),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(recorded_at)),
+    CONSTRAINT data_import_issue_file_fk FOREIGN KEY (org_id,run_id,file_id)
+        REFERENCES stockrescue.data_import_file(org_id,run_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_issue_row_scope CHECK ((scan_generation IS NULL)=(record_number IS NULL)
+        AND (record_number IS NULL OR record_number BETWEEN 1 AND 100000)),
+    CONSTRAINT data_import_issue_field_valid CHECK (field_key IS NULL OR
+        (field_key=btrim(field_key) AND length(field_key) BETWEEN 1 AND 128 AND field_key !~ '[[:cntrl:]]')),
+    CONSTRAINT data_import_issue_record_fk FOREIGN KEY (org_id,run_id,file_id,scan_generation,record_number)
+        REFERENCES stockrescue.data_import_staging_row(org_id,run_id,file_id,scan_generation,record_number) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX data_import_issue_idempotency_unique ON stockrescue.data_import_row_issue(org_id,run_id,validation_revision,issue_digest);
+CREATE INDEX data_import_issue_page_idx ON stockrescue.data_import_row_issue(org_id,run_id,validation_revision,severity,file_id,record_number,id);
+CREATE FUNCTION stockrescue.guard_data_import_issue() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; active_validation_revision INTEGER;
+BEGIN
+    SELECT status,validation_revision INTO run_status,active_validation_revision FROM stockrescue.data_import_run
+        WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
+    IF run_status IS DISTINCT FROM 'VALIDATING' OR active_validation_revision<>NEW.validation_revision THEN
+        RAISE EXCEPTION 'Validation issues must belong to the active validation revision' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_issue_insert_guard BEFORE INSERT ON stockrescue.data_import_row_issue
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_issue();
+CREATE TRIGGER data_import_issue_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_row_issue
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_issue_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_row_issue
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_preview_manifest (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    mapping_revision INTEGER NOT NULL CHECK (mapping_revision BETWEEN 1 AND 1000),
+    validation_revision INTEGER NOT NULL CHECK (validation_revision BETWEEN 1 AND 1000),
+    schema_version INTEGER NOT NULL CHECK (schema_version BETWEEN 1 AND 1000),
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    normalized_sha256 BYTEA NOT NULL CHECK (octet_length(normalized_sha256)=32),
+    manifest JSONB NOT NULL CHECK (jsonb_typeof(manifest)='object' AND octet_length(manifest::text)<=262144),
+    record_count INTEGER NOT NULL CHECK (record_count BETWEEN 1 AND 100000),
+    create_count INTEGER NOT NULL CHECK (create_count BETWEEN 0 AND record_count),
+    reuse_count INTEGER NOT NULL CHECK (reuse_count BETWEEN 0 AND record_count),
+    warning_count INTEGER NOT NULL CHECK (warning_count BETWEEN 0 AND 100000),
+    blocking_count INTEGER NOT NULL CHECK (blocking_count=0),
+    created_by_membership_id UUID NOT NULL,
+    created_by_user_id UUID NOT NULL,
+    audit_entry_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    CONSTRAINT data_import_preview_run_revision UNIQUE (org_id,run_id,mapping_revision,validation_revision),
+    CONSTRAINT data_import_preview_binding UNIQUE (org_id,run_id,id,preview_digest,mapping_revision,validation_revision),
+    CONSTRAINT data_import_preview_confirmation_parent UNIQUE (org_id,run_id,id,preview_digest,mapping_revision),
+    CONSTRAINT data_import_preview_run_fk FOREIGN KEY (org_id,run_id)
+        REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_preview_mapping_fk FOREIGN KEY (org_id,run_id,mapping_revision)
+        REFERENCES stockrescue.data_import_mapping_revision(org_id,run_id,revision) ON DELETE RESTRICT,
+    CONSTRAINT data_import_preview_actor_fk FOREIGN KEY (org_id,created_by_membership_id,created_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_preview_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT
+);
+CREATE FUNCTION stockrescue.guard_data_import_preview_manifest() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; active_mapping INTEGER; active_validation INTEGER; audit_matches BOOLEAN;
+BEGIN
+    SELECT status,mapping_revision,validation_revision INTO run_status,active_mapping,active_validation
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR UPDATE;
+    IF run_status NOT IN ('VALIDATED','VALIDATED_WITH_WARNINGS') OR active_mapping<>NEW.mapping_revision
+        OR active_validation<>NEW.validation_revision OR NEW.blocking_count<>0 THEN
+        RAISE EXCEPTION 'Preview requires the current error-free validation revision' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.created_by_user_id AND a.resource_type='data-import-preview'
+        AND a.resource_id=NEW.run_id AND a.action='IMPORT_PREVIEW_CREATED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Preview manifest requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_preview_manifest_insert_guard BEFORE INSERT ON stockrescue.data_import_preview_manifest
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_preview_manifest();
+CREATE TRIGGER data_import_preview_manifest_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_preview_manifest
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_preview_manifest_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_preview_manifest
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE FUNCTION stockrescue.account_data_import_preview_manifest() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE preview_delta BIGINT;
+BEGIN
+    preview_delta := octet_length(NEW.manifest::text)::bigint+512;
+    UPDATE stockrescue.data_import_storage_usage SET preview_bytes=preview_bytes+preview_delta,updated_at=clock_timestamp()
+        WHERE org_id=NEW.org_id AND preview_bytes+preview_delta<=2147483648;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Organization preview storage quota exceeded' USING ERRCODE='23514'; END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER data_import_preview_manifest_usage AFTER INSERT ON stockrescue.data_import_preview_manifest
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.account_data_import_preview_manifest();
+
+CREATE TABLE stockrescue.data_import_preview_row (
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    preview_id UUID NOT NULL,
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    mapping_revision INTEGER NOT NULL CHECK (mapping_revision BETWEEN 1 AND 1000),
+    validation_revision INTEGER NOT NULL CHECK (validation_revision BETWEEN 1 AND 1000),
+    file_id UUID NOT NULL,
+    scan_generation INTEGER NOT NULL CHECK (scan_generation=1),
+    record_number INTEGER NOT NULL CHECK (record_number BETWEEN 1 AND 100000),
+    canonical_sha256 BYTEA NOT NULL CHECK (octet_length(canonical_sha256)=32),
+    logical_identity_sha256 BYTEA NOT NULL CHECK (octet_length(logical_identity_sha256)=32),
+    plan_action VARCHAR(16) NOT NULL CHECK (plan_action IN ('CREATE','REUSE','OBSERVE','OPENING_BALANCE')),
+    resolution JSONB NOT NULL CHECK (jsonb_typeof(resolution)='object' AND octet_length(resolution::text)<=65536),
+    PRIMARY KEY (org_id,run_id,preview_id,record_number),
+    CONSTRAINT data_import_preview_row_logical_unique UNIQUE (org_id,run_id,preview_id,logical_identity_sha256),
+    CONSTRAINT data_import_preview_row_manifest_fk FOREIGN KEY
+        (org_id,run_id,preview_id,preview_digest,mapping_revision,validation_revision)
+        REFERENCES stockrescue.data_import_preview_manifest(org_id,run_id,id,preview_digest,mapping_revision,validation_revision) ON DELETE RESTRICT,
+    CONSTRAINT data_import_preview_row_staging_fk FOREIGN KEY (org_id,run_id,file_id,scan_generation,record_number)
+        REFERENCES stockrescue.data_import_staging_row(org_id,run_id,file_id,scan_generation,record_number) ON DELETE RESTRICT
+);
+CREATE INDEX data_import_preview_row_page_idx ON stockrescue.data_import_preview_row(org_id,run_id,preview_id,record_number);
+CREATE FUNCTION stockrescue.guard_data_import_preview_row() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; active_mapping INTEGER; active_validation INTEGER;
+BEGIN
+    SELECT status,mapping_revision,validation_revision INTO run_status,active_mapping,active_validation
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
+    IF run_status NOT IN ('VALIDATED','VALIDATED_WITH_WARNINGS') OR active_mapping<>NEW.mapping_revision
+        OR active_validation<>NEW.validation_revision THEN
+        RAISE EXCEPTION 'Preview rows must match the current validated import revision' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_preview_row_insert_guard BEFORE INSERT ON stockrescue.data_import_preview_row
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_preview_row();
+CREATE TRIGGER data_import_preview_row_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_preview_row
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_preview_row_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_preview_row
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE FUNCTION stockrescue.account_data_import_preview_row_usage() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE usage_row RECORD; used_bytes BIGINT;
+BEGIN
+    FOR usage_row IN SELECT org_id,sum(octet_length(resolution::text)+160)::bigint AS preview_delta FROM new_rows GROUP BY org_id LOOP
+        SELECT preview_bytes INTO used_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=usage_row.org_id FOR UPDATE;
+        IF NOT FOUND OR used_bytes+usage_row.preview_delta>2147483648 THEN
+            RAISE EXCEPTION 'Organization preview storage quota exceeded' USING ERRCODE='23514';
+        END IF;
+        UPDATE stockrescue.data_import_storage_usage
+            SET preview_bytes=preview_bytes+usage_row.preview_delta,updated_at=clock_timestamp() WHERE org_id=usage_row.org_id;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Import preview usage is unavailable' USING ERRCODE='23514'; END IF;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER data_import_preview_row_usage AFTER INSERT ON stockrescue.data_import_preview_row
+    REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.account_data_import_preview_row_usage();
+
+CREATE TABLE stockrescue.data_import_preview_confirmation (
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    preview_id UUID NOT NULL,
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    mapping_revision INTEGER NOT NULL CHECK (mapping_revision BETWEEN 1 AND 1000),
+    acknowledged_warnings BOOLEAN NOT NULL,
+    confirmed_by_membership_id UUID NOT NULL,
+    confirmed_by_user_id UUID NOT NULL,
+    audit_entry_id UUID NOT NULL,
+    confirmed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(confirmed_at)),
+    PRIMARY KEY (org_id,run_id,preview_id),
+    CONSTRAINT data_import_preview_confirmation_binding UNIQUE (org_id,run_id,preview_digest),
+    CONSTRAINT data_import_preview_confirmation_manifest_fk FOREIGN KEY
+        (org_id,run_id,preview_id,preview_digest,mapping_revision)
+        REFERENCES stockrescue.data_import_preview_manifest(org_id,run_id,id,preview_digest,mapping_revision) ON DELETE RESTRICT,
+    CONSTRAINT data_import_preview_confirmation_actor_fk FOREIGN KEY (org_id,confirmed_by_membership_id,confirmed_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_preview_confirmation_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT
+);
+CREATE FUNCTION stockrescue.guard_data_import_preview_confirmation() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; current_preview BYTEA; active_mapping INTEGER; warning_count INTEGER; audit_matches BOOLEAN;
+BEGIN
+    SELECT status,preview_digest,mapping_revision INTO run_status,current_preview,active_mapping
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR UPDATE;
+    SELECT m.warning_count INTO warning_count FROM stockrescue.data_import_preview_manifest m
+        WHERE m.org_id=NEW.org_id AND m.run_id=NEW.run_id AND m.id=NEW.preview_id
+          AND m.preview_digest=NEW.preview_digest AND m.mapping_revision=NEW.mapping_revision;
+    IF run_status IS DISTINCT FROM 'PREVIEWED' OR current_preview IS DISTINCT FROM NEW.preview_digest
+        OR active_mapping<>NEW.mapping_revision OR warning_count IS NULL
+        OR (warning_count>0 AND NOT NEW.acknowledged_warnings) THEN
+        RAISE EXCEPTION 'Confirmation must acknowledge the current immutable preview' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.confirmed_by_user_id AND a.resource_type='data-import-preview'
+        AND a.resource_id=NEW.run_id AND a.action='IMPORT_PREVIEW_CONFIRMED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Preview confirmation requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_preview_confirmation_insert_guard BEFORE INSERT ON stockrescue.data_import_preview_confirmation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_preview_confirmation();
+CREATE TRIGGER data_import_preview_confirmation_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_preview_confirmation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_preview_confirmation_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_preview_confirmation
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+COMMENT ON TABLE stockrescue.data_import_preview_manifest IS 'Immutable tenant-scoped dry-run manifest; it contains hashes, resolved references, counts and safe planned effects, never raw CSV values.';
+COMMENT ON TABLE stockrescue.data_import_preview_row IS 'Immutable per-row dry-run resolution bound to one preview digest; it cannot mutate canonical business data.';
+COMMENT ON TABLE stockrescue.data_import_preview_confirmation IS 'Immutable actor confirmation of one exact current preview fingerprint; opening cutover still requires its separate approval.';
+
+CREATE TABLE stockrescue.data_import_source_identity (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    source_id UUID NOT NULL,
+    dataset_type VARCHAR(24) NOT NULL CHECK (dataset_type IN ('STORES','PRODUCTS','LOTS','OPENING_STOCK','DAILY_SALES','AVAILABILITY')),
+    external_id VARCHAR(256) COLLATE "C" NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    CONSTRAINT data_import_identity_org_id_unique UNIQUE (org_id,id),
+    CONSTRAINT data_import_identity_scope UNIQUE (org_id,id,source_id,dataset_type),
+    CONSTRAINT data_import_identity_external_unique UNIQUE (org_id,source_id,dataset_type,external_id),
+    CONSTRAINT data_import_identity_source_fk FOREIGN KEY (org_id,source_id)
+        REFERENCES stockrescue.data_import_source(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_identity_external_valid CHECK (external_id=btrim(external_id)
+        AND length(external_id) BETWEEN 1 AND 256 AND external_id !~ '[[:cntrl:]]')
+);
+CREATE INDEX data_import_identity_lookup_idx ON stockrescue.data_import_source_identity(org_id,source_id,dataset_type,id);
+CREATE FUNCTION stockrescue.guard_data_import_identity_insert() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    PERFORM 1 FROM stockrescue.data_import_run r WHERE r.org_id=NEW.org_id AND r.source_id=NEW.source_id
+        AND r.dataset_type=NEW.dataset_type AND r.status='COMMITTING';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Source identity claims are reserved inside the canonical activation transaction' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_identity_insert_guard BEFORE INSERT ON stockrescue.data_import_source_identity
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_identity_insert();
+CREATE TRIGGER data_import_identity_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_source_identity
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_identity_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_source_identity
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_identity_binding (
+    org_id UUID NOT NULL,
+    source_identity_id UUID NOT NULL,
+    entity_type VARCHAR(16) NOT NULL CHECK (entity_type IN ('STORE','PRODUCT','LOT')),
+    store_id UUID,
+    product_id UUID,
+    lot_id UUID,
+    PRIMARY KEY (org_id,source_identity_id),
+    CONSTRAINT data_import_binding_identity_fk FOREIGN KEY (org_id,source_identity_id)
+        REFERENCES stockrescue.data_import_source_identity(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_binding_store_fk FOREIGN KEY (org_id,store_id)
+        REFERENCES stockrescue.store(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_binding_product_fk FOREIGN KEY (org_id,product_id)
+        REFERENCES stockrescue.product(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_binding_lot_fk FOREIGN KEY (org_id,lot_id)
+        REFERENCES stockrescue.manufacturer_lot(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_binding_entity_shape CHECK (
+        (entity_type='STORE' AND store_id IS NOT NULL AND product_id IS NULL AND lot_id IS NULL)
+        OR (entity_type='PRODUCT' AND store_id IS NULL AND product_id IS NOT NULL AND lot_id IS NULL)
+        OR (entity_type='LOT' AND store_id IS NULL AND product_id IS NULL AND lot_id IS NOT NULL))
+);
+CREATE TRIGGER data_import_identity_binding_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_identity_binding
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_identity_binding_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_identity_binding
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE FUNCTION stockrescue.assert_data_import_identity_binding() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NEW.dataset_type IN ('STORES','PRODUCTS','LOTS') AND NOT EXISTS (
+        SELECT 1 FROM stockrescue.data_import_identity_binding b
+        WHERE b.org_id=NEW.org_id AND b.source_identity_id=NEW.id
+    ) THEN
+        RAISE EXCEPTION 'Activated catalog and store source identities require a canonical entity binding' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_identity_binding_required AFTER INSERT ON stockrescue.data_import_source_identity
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_identity_binding();
+
+CREATE TABLE stockrescue.data_import_provenance (
+    org_id UUID NOT NULL,
+    source_identity_id UUID NOT NULL,
+    source_id UUID NOT NULL,
+    dataset_type VARCHAR(24) NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 1000000),
+    run_id UUID NOT NULL,
+    file_id UUID NOT NULL,
+    scan_generation INTEGER NOT NULL,
+    record_number INTEGER NOT NULL,
+    mapping_revision INTEGER NOT NULL CHECK (mapping_revision BETWEEN 1 AND 1000),
+    schema_version INTEGER NOT NULL CHECK (schema_version BETWEEN 1 AND 1000),
+    raw_sha256 BYTEA NOT NULL CHECK (octet_length(raw_sha256)=32),
+    normalized_sha256 BYTEA NOT NULL CHECK (octet_length(normalized_sha256)=32),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    PRIMARY KEY (org_id,source_identity_id,revision),
+    CONSTRAINT data_import_provenance_identity_fk FOREIGN KEY (org_id,source_identity_id,source_id,dataset_type)
+        REFERENCES stockrescue.data_import_source_identity(org_id,id,source_id,dataset_type) ON DELETE RESTRICT,
+    CONSTRAINT data_import_provenance_run_fk FOREIGN KEY (org_id,run_id,source_id,dataset_type)
+        REFERENCES stockrescue.data_import_run(org_id,id,source_id,dataset_type) ON DELETE RESTRICT,
+    CONSTRAINT data_import_provenance_file_fk FOREIGN KEY (org_id,run_id,file_id)
+        REFERENCES stockrescue.data_import_file(org_id,run_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_provenance_row_fk FOREIGN KEY (org_id,run_id,file_id,scan_generation,record_number)
+        REFERENCES stockrescue.data_import_staging_row(org_id,run_id,file_id,scan_generation,record_number) ON DELETE RESTRICT
+);
+CREATE INDEX data_import_provenance_run_idx ON stockrescue.data_import_provenance(org_id,run_id,file_id,record_number);
+CREATE FUNCTION stockrescue.guard_data_import_provenance() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; active_mapping_revision INTEGER; latest_revision INTEGER; source_mapping BYTEA;
+        source_schema_version INTEGER; file_hash BYTEA; row_hash BYTEA;
+BEGIN
+    SELECT status,mapping_revision INTO run_status,active_mapping_revision FROM stockrescue.data_import_run
+        WHERE org_id=NEW.org_id AND id=NEW.run_id AND source_id=NEW.source_id AND dataset_type=NEW.dataset_type FOR UPDATE;
+    IF run_status IS DISTINCT FROM 'COMMITTING' OR active_mapping_revision<>NEW.mapping_revision THEN
+        RAISE EXCEPTION 'Source provenance can be recorded only during its approved activation' USING ERRCODE='23514';
+    END IF;
+    SELECT mapping_sha256,schema_version INTO source_mapping,source_schema_version FROM stockrescue.data_import_mapping_revision
+        WHERE org_id=NEW.org_id AND run_id=NEW.run_id AND revision=NEW.mapping_revision;
+    SELECT raw_sha256 INTO file_hash FROM stockrescue.data_import_file
+        WHERE org_id=NEW.org_id AND run_id=NEW.run_id AND id=NEW.file_id;
+    SELECT raw_row_sha256 INTO row_hash FROM stockrescue.data_import_staging_row
+        WHERE org_id=NEW.org_id AND run_id=NEW.run_id AND file_id=NEW.file_id
+            AND scan_generation=NEW.scan_generation AND record_number=NEW.record_number;
+    IF source_mapping IS NULL OR source_schema_version IS DISTINCT FROM NEW.schema_version
+        OR file_hash IS NULL OR row_hash IS DISTINCT FROM NEW.raw_sha256 THEN
+        RAISE EXCEPTION 'Provenance must bind the active mapping and exact staged source row' USING ERRCODE='23514';
+    END IF;
+    PERFORM 1 FROM stockrescue.data_import_source_identity
+        WHERE org_id=NEW.org_id AND id=NEW.source_identity_id AND source_id=NEW.source_id AND dataset_type=NEW.dataset_type FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Source identity is outside the import tenant and source' USING ERRCODE='23514';
+    END IF;
+    SELECT coalesce(max(revision),0) INTO latest_revision FROM stockrescue.data_import_provenance
+        WHERE org_id=NEW.org_id AND source_identity_id=NEW.source_identity_id;
+    IF NEW.revision<>latest_revision+1 THEN
+        RAISE EXCEPTION 'Changed source data requires the next explicit immutable revision' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_provenance_insert_guard BEFORE INSERT ON stockrescue.data_import_provenance
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_provenance();
+CREATE TRIGGER data_import_provenance_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_provenance
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_provenance_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_provenance
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE FUNCTION stockrescue.assert_data_import_identity_provenance() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM stockrescue.data_import_provenance p
+        WHERE p.org_id=NEW.org_id AND p.source_identity_id=NEW.id) THEN
+        RAISE EXCEPTION 'A committed source identity requires immutable source provenance' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_identity_provenance_required AFTER INSERT ON stockrescue.data_import_source_identity
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_identity_provenance();
+CREATE FUNCTION stockrescue.guard_data_import_identity_binding() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE v_source_id UUID; v_dataset TEXT;
+BEGIN
+    SELECT i.source_id,i.dataset_type INTO v_source_id,v_dataset FROM stockrescue.data_import_source_identity i
+        WHERE i.org_id=NEW.org_id AND i.id=NEW.source_identity_id;
+    IF NOT FOUND OR (v_dataset,NEW.entity_type) NOT IN (('STORES','STORE'),('PRODUCTS','PRODUCT'),('LOTS','LOT'))
+        OR NOT EXISTS (
+            SELECT 1 FROM stockrescue.data_import_provenance p
+            JOIN stockrescue.data_import_run r ON r.org_id=p.org_id AND r.id=p.run_id
+                AND r.source_id=p.source_id AND r.dataset_type=p.dataset_type
+            WHERE p.org_id=NEW.org_id AND p.source_identity_id=NEW.source_identity_id
+                AND p.source_id=v_source_id AND p.dataset_type=v_dataset AND r.status='COMMITTING'
+        ) THEN
+        RAISE EXCEPTION 'Canonical source binding is limited to its matching active import activation' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_identity_binding_insert_guard BEFORE INSERT ON stockrescue.data_import_identity_binding
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_identity_binding();
+
+CREATE TABLE stockrescue.data_import_manifest (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    store_id UUID NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 1000),
+    mapping_revision INTEGER NOT NULL CHECK (mapping_revision BETWEEN 1 AND 1000),
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    scope_digest BYTEA NOT NULL CHECK (octet_length(scope_digest)=32),
+    declared_position_count INTEGER NOT NULL CHECK (declared_position_count BETWEEN 0 AND 100000),
+    declared_physical_units BIGINT NOT NULL CHECK (declared_physical_units>=0),
+    source_document_type VARCHAR(32) NOT NULL CHECK (source_document_type=btrim(source_document_type)
+        AND length(source_document_type) BETWEEN 1 AND 32 AND source_document_type !~ '[[:cntrl:]]'),
+    source_document_reference VARCHAR(200) NOT NULL CHECK (source_document_reference=btrim(source_document_reference)
+        AND length(source_document_reference) BETWEEN 1 AND 200 AND source_document_reference !~ '[[:cntrl:]]'),
+    store_timezone VARCHAR(100) NOT NULL CHECK (store_timezone=btrim(store_timezone) AND length(store_timezone) BETWEEN 1 AND 100),
+    complete_physical_scope BOOLEAN NOT NULL CHECK (complete_physical_scope),
+    physical_counted_by_membership_id UUID NOT NULL,
+    physical_counted_by_user_id UUID NOT NULL,
+    cutover_at TIMESTAMPTZ NOT NULL CHECK (isfinite(cutover_at)),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    CONSTRAINT data_import_manifest_identity UNIQUE (org_id,run_id,id),
+    CONSTRAINT data_import_manifest_revision UNIQUE (org_id,run_id,revision),
+    CONSTRAINT data_import_manifest_binding UNIQUE (org_id,run_id,id,mapping_revision,preview_digest,scope_digest),
+    CONSTRAINT data_import_manifest_preview_scope UNIQUE (org_id,run_id,id,preview_digest,scope_digest),
+    CONSTRAINT data_import_manifest_run_fk FOREIGN KEY (org_id,run_id,store_id)
+        REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_manifest_counter_fk FOREIGN KEY (org_id,physical_counted_by_membership_id,physical_counted_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT
+);
+CREATE INDEX data_import_manifest_store_idx ON stockrescue.data_import_manifest(org_id,store_id,created_at,id);
+CREATE FUNCTION stockrescue.guard_data_import_manifest() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; run_dataset TEXT; active_mapping_revision INTEGER; current_preview BYTEA;
+BEGIN
+    SELECT status,dataset_type,mapping_revision,preview_digest INTO run_status,run_dataset,active_mapping_revision,current_preview
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
+    IF run_dataset IS DISTINCT FROM 'OPENING_STOCK' OR run_status NOT IN ('PREVIEWED','READY_TO_COMMIT')
+        OR active_mapping_revision<>NEW.mapping_revision OR current_preview IS DISTINCT FROM NEW.preview_digest THEN
+        RAISE EXCEPTION 'Opening manifest must bind the current single-store preview' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_manifest_insert_guard BEFORE INSERT ON stockrescue.data_import_manifest
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_manifest();
+CREATE TRIGGER data_import_manifest_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_manifest
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_manifest_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_manifest
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_cutover_approval (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    manifest_id UUID NOT NULL,
+    manifest_revision INTEGER NOT NULL CHECK (manifest_revision BETWEEN 1 AND 1000),
+    mapping_revision INTEGER NOT NULL CHECK (mapping_revision BETWEEN 1 AND 1000),
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    scope_digest BYTEA NOT NULL CHECK (octet_length(scope_digest)=32),
+    approved_by_membership_id UUID NOT NULL,
+    approved_by_user_id UUID NOT NULL,
+    audit_entry_id UUID NOT NULL,
+    confirmed BOOLEAN NOT NULL CHECK (confirmed),
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(approved_at)),
+    CONSTRAINT data_import_cutover_approval_identity UNIQUE (org_id,run_id,id),
+    CONSTRAINT data_import_cutover_approval_preview_unique UNIQUE (org_id,run_id,preview_digest),
+    CONSTRAINT data_import_cutover_approval_binding UNIQUE (org_id,run_id,id,preview_digest,scope_digest),
+    CONSTRAINT data_import_cutover_manifest_fk FOREIGN KEY
+        (org_id,run_id,manifest_id,mapping_revision,preview_digest,scope_digest)
+        REFERENCES stockrescue.data_import_manifest(org_id,run_id,id,mapping_revision,preview_digest,scope_digest) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_actor_fk FOREIGN KEY (org_id,approved_by_membership_id,approved_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT
+);
+CREATE INDEX data_import_cutover_approval_run_idx ON stockrescue.data_import_cutover_approval(org_id,run_id,approved_at,id);
+CREATE FUNCTION stockrescue.guard_data_import_cutover_approval() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; run_dataset TEXT; current_preview BYTEA; current_revision INTEGER;
+    counted_by_user UUID; audit_matches BOOLEAN; preview_confirmed BOOLEAN;
+BEGIN
+    SELECT status,dataset_type,preview_digest,mapping_revision INTO run_status,run_dataset,current_preview,current_revision
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
+    IF run_status IS DISTINCT FROM 'PREVIEWED' OR run_dataset IS DISTINCT FROM 'OPENING_STOCK'
+        OR NEW.preview_digest IS DISTINCT FROM current_preview OR NEW.mapping_revision<>current_revision THEN
+        RAISE EXCEPTION 'Cutover approval must confirm the current opening preview' USING ERRCODE='23514';
+    END IF;
+    SELECT physical_counted_by_user_id INTO counted_by_user FROM stockrescue.data_import_manifest
+        WHERE org_id=NEW.org_id AND run_id=NEW.run_id AND id=NEW.manifest_id
+            AND mapping_revision=NEW.mapping_revision AND preview_digest=NEW.preview_digest
+            AND scope_digest=NEW.scope_digest FOR SHARE;
+    IF counted_by_user IS NULL OR counted_by_user=NEW.approved_by_user_id THEN
+        RAISE EXCEPTION 'Cutover approval requires an independent reviewer of the physical count' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_preview_confirmation c WHERE c.org_id=NEW.org_id
+        AND c.run_id=NEW.run_id AND c.preview_digest=NEW.preview_digest
+        AND c.confirmed_by_user_id=NEW.approved_by_user_id) INTO preview_confirmed;
+    IF preview_confirmed THEN
+        RAISE EXCEPTION 'Cutover approval must be a separate explicit action after preview confirmation' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.approved_by_user_id AND a.resource_type='opening-cutover' AND a.resource_id=NEW.run_id
+        AND a.action='OPENING_CUTOVER_APPROVED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Cutover approval requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_cutover_approval_insert_guard BEFORE INSERT ON stockrescue.data_import_cutover_approval
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_cutover_approval();
+CREATE TRIGGER data_import_cutover_approval_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_cutover_approval
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_cutover_approval_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_cutover_approval
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_activation_outcome (
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    store_id UUID,
+    approval_id UUID,
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    scope_digest BYTEA,
+    outcome JSONB NOT NULL CHECK (jsonb_typeof(outcome)='object' AND octet_length(outcome::text)<=65536),
+    audit_entry_id UUID NOT NULL,
+    activated_by_membership_id UUID NOT NULL,
+    activated_by_user_id UUID NOT NULL,
+    activated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(activated_at)),
+    PRIMARY KEY (org_id,run_id),
+    CONSTRAINT data_import_outcome_run_fk FOREIGN KEY (org_id,run_id,store_id)
+        REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outcome_approval_fk FOREIGN KEY (org_id,run_id,approval_id,preview_digest,scope_digest)
+        REFERENCES stockrescue.data_import_cutover_approval(org_id,run_id,id,preview_digest,scope_digest) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outcome_actor_fk FOREIGN KEY (org_id,activated_by_membership_id,activated_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outcome_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outcome_scope_binding CHECK ((approval_id IS NULL)=(scope_digest IS NULL))
+);
+CREATE FUNCTION stockrescue.guard_data_import_activation_outcome() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; run_dataset TEXT; current_preview BYTEA; run_store UUID; audit_matches BOOLEAN;
+BEGIN
+    SELECT status,dataset_type,preview_digest,store_id INTO run_status,run_dataset,current_preview,run_store
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR UPDATE;
+    IF run_status IS DISTINCT FROM 'COMMITTING' OR current_preview IS DISTINCT FROM NEW.preview_digest
+        OR run_store IS DISTINCT FROM NEW.store_id
+        OR (run_dataset='OPENING_STOCK')<>(NEW.approval_id IS NOT NULL)
+        OR (run_dataset<>'OPENING_STOCK' AND NEW.scope_digest IS NOT NULL) THEN
+        RAISE EXCEPTION 'Activation outcome must match one committing run and its approved scope' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.activated_by_user_id AND a.resource_type='data-import-activation'
+        AND a.resource_id=NEW.run_id AND a.action='IMPORT_ACTIVATED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Activation outcome requires its matching durable actor audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_activation_outcome_insert_guard BEFORE INSERT ON stockrescue.data_import_activation_outcome
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_activation_outcome();
+CREATE TRIGGER data_import_activation_outcome_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_activation_outcome
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_activation_outcome_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_activation_outcome
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_cutover_activation (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    store_id UUID NOT NULL,
+    manifest_id UUID NOT NULL,
+    approval_id UUID NOT NULL,
+    preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
+    scope_digest BYTEA NOT NULL CHECK (octet_length(scope_digest)=32),
+    inventory_command_id UUID NOT NULL,
+    movement_id UUID NOT NULL,
+    opening_operation VARCHAR(24) GENERATED ALWAYS AS ('OPENING_BALANCE'::varchar) STORED,
+    reconciliation_run_id UUID NOT NULL,
+    source_document_type VARCHAR(32) NOT NULL CHECK (source_document_type=btrim(source_document_type)
+        AND length(source_document_type) BETWEEN 1 AND 32 AND source_document_type !~ '[[:cntrl:]]'),
+    source_document_reference VARCHAR(200) NOT NULL CHECK (source_document_reference=btrim(source_document_reference)
+        AND length(source_document_reference) BETWEEN 1 AND 200 AND source_document_reference !~ '[[:cntrl:]]'),
+    store_timezone VARCHAR(100) NOT NULL CHECK (store_timezone=btrim(store_timezone) AND length(store_timezone) BETWEEN 1 AND 100),
+    cutover_at TIMESTAMPTZ NOT NULL CHECK (isfinite(cutover_at)),
+    complete_physical_scope BOOLEAN NOT NULL CHECK (complete_physical_scope),
+    declared_position_count INTEGER NOT NULL CHECK (declared_position_count BETWEEN 1 AND 500),
+    declared_physical_units BIGINT NOT NULL CHECK (declared_physical_units>=0),
+    physical_counted_by_membership_id UUID NOT NULL,
+    physical_counted_by_user_id UUID NOT NULL,
+    approved_by_membership_id UUID NOT NULL,
+    approved_by_user_id UUID NOT NULL,
+    activated_by_membership_id UUID NOT NULL,
+    activated_by_user_id UUID NOT NULL,
+    audit_entry_id UUID NOT NULL,
+    posted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(posted_at)),
+    signed_off_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        CHECK (isfinite(signed_off_at) AND signed_off_at>=posted_at),
+    CONSTRAINT data_import_cutover_activation_store_unique UNIQUE (org_id,store_id),
+    CONSTRAINT data_import_cutover_activation_scope UNIQUE (org_id,store_id,id),
+    CONSTRAINT data_import_cutover_activation_run_unique UNIQUE (org_id,run_id),
+    CONSTRAINT data_import_cutover_activation_command_unique UNIQUE (org_id,store_id,inventory_command_id),
+    CONSTRAINT data_import_cutover_activation_movement_unique UNIQUE (org_id,store_id,movement_id),
+    CONSTRAINT data_import_cutover_activation_run_fk FOREIGN KEY (org_id,run_id,store_id)
+        REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_manifest_fk FOREIGN KEY
+        (org_id,run_id,manifest_id,preview_digest,scope_digest)
+        REFERENCES stockrescue.data_import_manifest(org_id,run_id,id,preview_digest,scope_digest) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_approval_fk FOREIGN KEY
+        (org_id,run_id,approval_id,preview_digest,scope_digest)
+        REFERENCES stockrescue.data_import_cutover_approval(org_id,run_id,id,preview_digest,scope_digest) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_outcome_fk FOREIGN KEY (org_id,run_id)
+        REFERENCES stockrescue.data_import_activation_outcome(org_id,run_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_command_fk FOREIGN KEY
+        (org_id,store_id,inventory_command_id,opening_operation)
+        REFERENCES stockrescue.inventory_command_receipt(org_id,store_id,id,operation) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_movement_fk FOREIGN KEY
+        (org_id,store_id,movement_id,opening_operation)
+        REFERENCES stockrescue.stock_movement(org_id,store_id,id,operation) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_reconciliation_fk FOREIGN KEY (org_id,store_id,reconciliation_run_id)
+        REFERENCES stockrescue.inventory_reconciliation_run(org_id,store_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_counted_actor_fk FOREIGN KEY
+        (org_id,physical_counted_by_membership_id,physical_counted_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_approved_actor_fk FOREIGN KEY
+        (org_id,approved_by_membership_id,approved_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_actor_fk FOREIGN KEY
+        (org_id,activated_by_membership_id,activated_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_activation_distinct_actors CHECK (physical_counted_by_user_id<>approved_by_user_id)
+);
+CREATE TABLE stockrescue.data_import_cutover_count_line (
+    org_id UUID NOT NULL,
+    store_id UUID NOT NULL,
+    activation_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    file_id UUID NOT NULL,
+    scan_generation INTEGER NOT NULL CHECK (scan_generation=1),
+    record_number INTEGER NOT NULL CHECK (record_number BETWEEN 1 AND 100000),
+    position_id UUID NOT NULL,
+    location_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    lot_id UUID NOT NULL,
+    movement_id UUID NOT NULL,
+    counted_quantity BIGINT NOT NULL CHECK (counted_quantity>=0),
+    source_reference VARCHAR(200) NOT NULL CHECK (source_reference=btrim(source_reference)
+        AND length(source_reference) BETWEEN 1 AND 200 AND source_reference !~ '[[:cntrl:]]'),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(recorded_at)),
+    PRIMARY KEY (org_id,store_id,activation_id,position_id),
+    CONSTRAINT data_import_cutover_count_position_unique UNIQUE (org_id,store_id,location_id,product_id,lot_id),
+    CONSTRAINT data_import_cutover_count_row_unique UNIQUE (org_id,run_id,file_id,scan_generation,record_number),
+    CONSTRAINT data_import_cutover_count_activation_fk FOREIGN KEY (org_id,store_id,activation_id)
+        REFERENCES stockrescue.data_import_cutover_activation(org_id,store_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_count_run_fk FOREIGN KEY (org_id,run_id,store_id)
+        REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_count_source_fk FOREIGN KEY (org_id,run_id,file_id,scan_generation,record_number)
+        REFERENCES stockrescue.data_import_staging_row(org_id,run_id,file_id,scan_generation,record_number) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_count_position_fk FOREIGN KEY
+        (org_id,store_id,position_id,location_id,product_id,lot_id)
+        REFERENCES stockrescue.stock_position(org_id,store_id,id,location_id,product_id,lot_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_cutover_count_movement_fk FOREIGN KEY (org_id,store_id,movement_id,position_id)
+        REFERENCES stockrescue.stock_movement_line(org_id,store_id,movement_id,position_id) ON DELETE RESTRICT
+);
+CREATE INDEX data_import_cutover_count_run_idx
+    ON stockrescue.data_import_cutover_count_line(org_id,run_id,record_number,position_id);
+
+CREATE FUNCTION stockrescue.guard_data_import_cutover_activation() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_row RECORD; manifest_row RECORD; approval_row RECORD; outcome_row RECORD;
+    reconciliation_row RECORD; audit_matches BOOLEAN;
+BEGIN
+    SELECT status,dataset_type,store_id,preview_digest,reconciliation_run_id INTO run_row
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
+    SELECT source_document_type,source_document_reference,store_timezone,cutover_at,complete_physical_scope,
+        declared_position_count,declared_physical_units,physical_counted_by_membership_id,physical_counted_by_user_id
+        INTO manifest_row FROM stockrescue.data_import_manifest WHERE org_id=NEW.org_id AND run_id=NEW.run_id
+            AND id=NEW.manifest_id AND preview_digest=NEW.preview_digest AND scope_digest=NEW.scope_digest FOR SHARE;
+    SELECT approved_by_membership_id,approved_by_user_id INTO approval_row
+        FROM stockrescue.data_import_cutover_approval WHERE org_id=NEW.org_id AND run_id=NEW.run_id
+            AND id=NEW.approval_id AND preview_digest=NEW.preview_digest AND scope_digest=NEW.scope_digest FOR SHARE;
+    SELECT activated_by_membership_id,activated_by_user_id INTO outcome_row
+        FROM stockrescue.data_import_activation_outcome WHERE org_id=NEW.org_id AND run_id=NEW.run_id
+            AND store_id=NEW.store_id AND approval_id=NEW.approval_id AND preview_digest=NEW.preview_digest
+            AND scope_digest=NEW.scope_digest FOR SHARE;
+    SELECT severity,checked_positions INTO reconciliation_row FROM stockrescue.inventory_reconciliation_run
+        WHERE org_id=NEW.org_id AND store_id=NEW.store_id AND id=NEW.reconciliation_run_id FOR SHARE;
+    IF run_row.status IS DISTINCT FROM 'RECONCILED' OR run_row.dataset_type IS DISTINCT FROM 'OPENING_STOCK'
+        OR run_row.store_id IS DISTINCT FROM NEW.store_id OR run_row.preview_digest IS DISTINCT FROM NEW.preview_digest
+        OR run_row.reconciliation_run_id IS DISTINCT FROM NEW.reconciliation_run_id
+        OR manifest_row.source_document_type IS DISTINCT FROM NEW.source_document_type
+        OR manifest_row.source_document_reference IS DISTINCT FROM NEW.source_document_reference
+        OR manifest_row.store_timezone IS DISTINCT FROM NEW.store_timezone
+        OR manifest_row.cutover_at IS DISTINCT FROM NEW.cutover_at
+        OR manifest_row.complete_physical_scope IS DISTINCT FROM TRUE
+        OR manifest_row.declared_position_count IS DISTINCT FROM NEW.declared_position_count
+        OR manifest_row.declared_physical_units IS DISTINCT FROM NEW.declared_physical_units
+        OR manifest_row.physical_counted_by_membership_id IS DISTINCT FROM NEW.physical_counted_by_membership_id
+        OR manifest_row.physical_counted_by_user_id IS DISTINCT FROM NEW.physical_counted_by_user_id
+        OR approval_row.approved_by_membership_id IS DISTINCT FROM NEW.approved_by_membership_id
+        OR approval_row.approved_by_user_id IS DISTINCT FROM NEW.approved_by_user_id
+        OR outcome_row.activated_by_membership_id IS DISTINCT FROM NEW.activated_by_membership_id
+        OR outcome_row.activated_by_user_id IS DISTINCT FROM NEW.activated_by_user_id
+        OR reconciliation_row.severity IS DISTINCT FROM 'CLEAN'
+        OR reconciliation_row.checked_positions IS DISTINCT FROM NEW.declared_position_count THEN
+        RAISE EXCEPTION 'Cutover activation must bind the approved count, committed outcome and clean reconciliation' USING ERRCODE='23514';
+    END IF;
+    SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+        AND a.actor_user_id=NEW.activated_by_user_id AND a.resource_type='opening-cutover'
+        AND a.resource_id=NEW.run_id AND a.action='OPENING_CUTOVER_ACTIVATED') INTO audit_matches;
+    IF NOT audit_matches THEN
+        RAISE EXCEPTION 'Cutover activation requires its matching durable audit entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_cutover_activation_insert_guard BEFORE INSERT ON stockrescue.data_import_cutover_activation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_cutover_activation();
+
+CREATE FUNCTION stockrescue.guard_data_import_cutover_count_line() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE activation_row RECORD; staged_reference TEXT; planned_row RECORD; position_row RECORD; movement_line RECORD;
+BEGIN
+    SELECT run_id,preview_digest,movement_id INTO activation_row FROM stockrescue.data_import_cutover_activation
+        WHERE org_id=NEW.org_id AND store_id=NEW.store_id AND id=NEW.activation_id FOR SHARE;
+    SELECT raw_values->>'source_reference' INTO staged_reference FROM stockrescue.data_import_staging_row
+        WHERE org_id=NEW.org_id AND run_id=NEW.run_id AND file_id=NEW.file_id
+            AND scan_generation=NEW.scan_generation AND record_number=NEW.record_number;
+    SELECT p.plan_action,p.resolution INTO planned_row FROM stockrescue.data_import_preview_row p
+        JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+            AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+        WHERE p.org_id=NEW.org_id AND p.run_id=NEW.run_id AND p.file_id=NEW.file_id
+            AND p.scan_generation=NEW.scan_generation AND p.record_number=NEW.record_number
+            AND p.preview_digest=activation_row.preview_digest;
+    SELECT initialization_state,on_hand,reserved,quarantined,other_blocked INTO position_row
+        FROM stockrescue.stock_position WHERE org_id=NEW.org_id AND store_id=NEW.store_id AND id=NEW.position_id
+            AND location_id=NEW.location_id AND product_id=NEW.product_id AND lot_id=NEW.lot_id FOR SHARE;
+    SELECT delta_on_hand,delta_reserved,delta_quarantined,delta_other_blocked,initialization_after INTO movement_line
+        FROM stockrescue.stock_movement_line WHERE org_id=NEW.org_id AND store_id=NEW.store_id
+            AND movement_id=NEW.movement_id AND position_id=NEW.position_id FOR SHARE;
+    IF activation_row.run_id IS DISTINCT FROM NEW.run_id OR activation_row.movement_id IS DISTINCT FROM NEW.movement_id
+        OR btrim(staged_reference) IS DISTINCT FROM NEW.source_reference OR planned_row.plan_action IS DISTINCT FROM 'OPENING_BALANCE'
+        OR planned_row.resolution->>'locationId' IS DISTINCT FROM NEW.location_id::text
+        OR planned_row.resolution->>'productId' IS DISTINCT FROM NEW.product_id::text
+        OR planned_row.resolution->>'lotId' IS DISTINCT FROM NEW.lot_id::text
+        OR position_row.initialization_state IS DISTINCT FROM 'INITIALIZED'
+        OR position_row.on_hand IS DISTINCT FROM NEW.counted_quantity OR position_row.reserved<>0
+        OR position_row.quarantined<>0 OR position_row.other_blocked<>0
+        OR movement_line.delta_on_hand IS DISTINCT FROM NEW.counted_quantity OR movement_line.delta_reserved<>0
+        OR movement_line.delta_quarantined<>0 OR movement_line.delta_other_blocked<>0
+        OR movement_line.initialization_after IS DISTINCT FROM 'INITIALIZED' THEN
+        RAISE EXCEPTION 'Cutover count line must match its source row, preview, position and inventory ledger' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_cutover_count_line_insert_guard BEFORE INSERT ON stockrescue.data_import_cutover_count_line
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_cutover_count_line();
+
+CREATE FUNCTION stockrescue.assert_data_import_cutover_count_lines() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE recorded_count BIGINT; recorded_units NUMERIC; movement_count BIGINT;
+BEGIN
+    SELECT count(*),coalesce(sum(counted_quantity),0) INTO recorded_count,recorded_units
+        FROM stockrescue.data_import_cutover_count_line WHERE org_id=NEW.org_id AND store_id=NEW.store_id
+            AND activation_id=NEW.id;
+    SELECT count(*) INTO movement_count FROM stockrescue.stock_movement_line
+        WHERE org_id=NEW.org_id AND store_id=NEW.store_id AND movement_id=NEW.movement_id;
+    IF recorded_count<>NEW.declared_position_count OR recorded_units<>NEW.declared_physical_units
+        OR movement_count<>NEW.declared_position_count THEN
+        RAISE EXCEPTION 'Cutover activation requires every declared count line and an exactly matching inventory movement' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_cutover_count_lines_complete AFTER INSERT ON stockrescue.data_import_cutover_activation
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_cutover_count_lines();
+
+CREATE TRIGGER data_import_cutover_activation_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_cutover_activation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_cutover_activation_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_cutover_activation
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_cutover_count_line_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_cutover_count_line
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_cutover_count_line_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_cutover_count_line
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_outbox_event (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    event_type VARCHAR(40) NOT NULL CHECK (event_type='ImportActivated'),
+    schema_version INTEGER NOT NULL CHECK (schema_version=1),
+    payload JSONB NOT NULL CHECK (jsonb_typeof(payload)='object' AND octet_length(payload::text)<=16384),
+    correlation_id VARCHAR(64),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(recorded_at)),
+    CONSTRAINT data_import_outbox_one_activation UNIQUE (org_id,run_id,event_type),
+    CONSTRAINT data_import_outbox_identity UNIQUE (org_id,run_id,id),
+    CONSTRAINT data_import_outbox_outcome_fk FOREIGN KEY (org_id,run_id)
+        REFERENCES stockrescue.data_import_activation_outcome(org_id,run_id) ON DELETE RESTRICT
+);
+CREATE TRIGGER data_import_outbox_event_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_outbox_event
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_outbox_event_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_outbox_event
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+COMMENT ON TABLE stockrescue.data_import_outbox_event IS 'Immutable transactional activation facts; publication and recovery are owned by the outbox relay.';
+
+CREATE TABLE stockrescue.data_import_outbox_delivery (
+    event_id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count>=0),
+    claim_version BIGINT NOT NULL DEFAULT 0 CHECK (claim_version>=0),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(next_attempt_at)),
+    lease_owner UUID,
+    lease_until TIMESTAMPTZ,
+    redrive_request_id UUID,
+    published_at TIMESTAMPTZ CHECK (published_at IS NULL OR isfinite(published_at)),
+    parked_at TIMESTAMPTZ CHECK (parked_at IS NULL OR isfinite(parked_at)),
+    last_error_code VARCHAR(64) CHECK (last_error_code IS NULL OR last_error_code ~ '^[A-Z][A-Z0-9_]{0,63}$'),
+    last_error_at TIMESTAMPTZ CHECK (last_error_at IS NULL OR isfinite(last_error_at)),
+    CONSTRAINT data_import_outbox_delivery_lease CHECK ((lease_owner IS NULL)=(lease_until IS NULL)
+        AND (lease_until IS NULL OR isfinite(lease_until))),
+    CONSTRAINT data_import_outbox_delivery_terminal CHECK (published_at IS NULL OR lease_owner IS NULL),
+    CONSTRAINT data_import_outbox_delivery_parked CHECK (parked_at IS NULL OR
+        (published_at IS NULL AND lease_owner IS NULL AND last_error_code IS NOT NULL AND last_error_at IS NOT NULL)),
+    CONSTRAINT data_import_outbox_delivery_event_fk FOREIGN KEY (org_id,run_id,event_id)
+        REFERENCES stockrescue.data_import_outbox_event(org_id,run_id,id) ON DELETE RESTRICT
+);
+CREATE TABLE stockrescue.data_import_outbox_redrive_request (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    event_id UUID NOT NULL,
+    actor_user_id UUID NOT NULL,
+    membership_id UUID NOT NULL,
+    request_id UUID NOT NULL,
+    request_fingerprint BYTEA NOT NULL CHECK (octet_length(request_fingerprint)=32),
+    source_fingerprint BYTEA NOT NULL CHECK (octet_length(source_fingerprint)=32),
+    source_claim_version BIGINT NOT NULL CHECK (source_claim_version>=0),
+    source_attempt_count INTEGER NOT NULL CHECK (source_attempt_count>=0),
+    reason VARCHAR(500) NOT NULL CHECK (reason=btrim(reason) AND length(reason) BETWEEN 1 AND 500
+        AND reason !~ '[[:cntrl:]]'),
+    evidence_reference VARCHAR(256) NOT NULL CHECK (evidence_reference=btrim(evidence_reference)
+        AND length(evidence_reference) BETWEEN 1 AND 256 AND evidence_reference !~ '[[:cntrl:]]'),
+    audit_entry_id UUID NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(recorded_at)),
+    CONSTRAINT data_import_outbox_redrive_request_unique UNIQUE (org_id,actor_user_id,request_id),
+    CONSTRAINT data_import_outbox_redrive_event_fk FOREIGN KEY (org_id,run_id,event_id)
+        REFERENCES stockrescue.data_import_outbox_event(org_id,run_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outbox_redrive_actor_fk FOREIGN KEY (org_id,membership_id,actor_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outbox_redrive_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT
+);
+ALTER TABLE stockrescue.data_import_outbox_delivery ADD CONSTRAINT data_import_outbox_redrive_request_fk
+    FOREIGN KEY (redrive_request_id) REFERENCES stockrescue.data_import_outbox_redrive_request(id) ON DELETE RESTRICT;
+CREATE TRIGGER data_import_outbox_redrive_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_outbox_redrive_request
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_outbox_redrive_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_outbox_redrive_request
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE INDEX data_import_outbox_claim_idx ON stockrescue.data_import_outbox_delivery(next_attempt_at,lease_until,event_id)
+    WHERE published_at IS NULL AND parked_at IS NULL;
+CREATE FUNCTION stockrescue.guard_data_import_outbox_delivery() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE new_claim BOOLEAN; release_claim BOOLEAN; redrive_release BOOLEAN;
+BEGIN
+    redrive_release := OLD.parked_at IS NOT NULL AND NEW.parked_at IS NULL AND NEW.published_at IS NULL
+        AND NEW.lease_owner IS NULL AND NEW.lease_until IS NULL AND NEW.claim_version=OLD.claim_version
+        AND NEW.attempt_count=OLD.attempt_count AND NEW.next_attempt_at>OLD.next_attempt_at
+        AND NEW.last_error_code IS NULL AND NEW.last_error_at IS NULL AND NEW.redrive_request_id IS NOT NULL
+        AND NEW.redrive_request_id IS DISTINCT FROM OLD.redrive_request_id
+        AND EXISTS (SELECT 1 FROM stockrescue.data_import_outbox_redrive_request r
+            WHERE r.id=NEW.redrive_request_id AND r.org_id=OLD.org_id AND r.run_id=OLD.run_id AND r.event_id=OLD.event_id
+                AND r.source_claim_version=OLD.claim_version AND r.source_attempt_count=OLD.attempt_count);
+    IF (NEW.event_id,NEW.org_id,NEW.run_id) IS DISTINCT FROM (OLD.event_id,OLD.org_id,OLD.run_id)
+        OR NEW.attempt_count<OLD.attempt_count OR (OLD.published_at IS NOT NULL AND NEW IS DISTINCT FROM OLD)
+        OR (OLD.parked_at IS NOT NULL AND NEW IS DISTINCT FROM OLD AND NOT redrive_release)
+        OR (NEW.redrive_request_id IS DISTINCT FROM OLD.redrive_request_id AND NOT redrive_release) THEN
+        RAISE EXCEPTION 'Import delivery identity, attempts, fencing and terminal state are monotonic' USING ERRCODE='23514';
+    END IF;
+    new_claim := NEW.claim_version=OLD.claim_version+1 AND NEW.attempt_count=OLD.attempt_count+1
+        AND NEW.lease_owner IS NOT NULL AND NEW.lease_until>clock_timestamp()
+        AND NEW.lease_until<=clock_timestamp()+interval '5 minutes'
+        AND (OLD.lease_owner IS NULL OR OLD.lease_until<=clock_timestamp())
+        AND NEW.next_attempt_at IS NOT DISTINCT FROM OLD.next_attempt_at
+        AND NEW.published_at IS NOT DISTINCT FROM OLD.published_at AND NEW.parked_at IS NOT DISTINCT FROM OLD.parked_at
+        AND NEW.redrive_request_id IS NOT DISTINCT FROM OLD.redrive_request_id
+        AND NEW.last_error_code IS NOT DISTINCT FROM OLD.last_error_code AND NEW.last_error_at IS NOT DISTINCT FROM OLD.last_error_at;
+    release_claim := NEW.claim_version=OLD.claim_version AND NEW.attempt_count=OLD.attempt_count
+        AND OLD.lease_owner IS NOT NULL AND OLD.lease_until>clock_timestamp()
+        AND NEW.lease_owner IS NULL AND NEW.lease_until IS NULL
+        AND NEW.redrive_request_id IS NOT DISTINCT FROM OLD.redrive_request_id
+        AND ((OLD.published_at IS NULL AND NEW.published_at IS NOT NULL AND NEW.parked_at IS NULL
+                AND NEW.next_attempt_at IS NOT DISTINCT FROM OLD.next_attempt_at
+                AND NEW.last_error_code IS NULL AND NEW.last_error_at IS NOT DISTINCT FROM OLD.last_error_at)
+            OR (OLD.parked_at IS NULL AND NEW.parked_at IS NOT NULL AND NEW.published_at IS NULL
+                AND NEW.next_attempt_at IS NOT DISTINCT FROM OLD.next_attempt_at
+                AND NEW.last_error_code IS NOT NULL AND NEW.last_error_at IS NOT NULL
+                AND (OLD.last_error_at IS NULL OR NEW.last_error_at>=OLD.last_error_at))
+            OR (NEW.published_at IS NULL AND NEW.parked_at IS NULL AND NEW.next_attempt_at>OLD.next_attempt_at
+                AND NEW.last_error_code IS NOT NULL AND NEW.last_error_at IS NOT NULL
+                AND (OLD.last_error_at IS NULL OR NEW.last_error_at>=OLD.last_error_at)));
+    IF NEW.claim_version=OLD.claim_version+1 THEN
+        IF NOT new_claim THEN RAISE EXCEPTION 'Import delivery claim requires a fresh fencing version and lease' USING ERRCODE='23514'; END IF;
+    ELSIF NEW.claim_version=OLD.claim_version THEN
+        IF (NEW.attempt_count,NEW.lease_owner,NEW.lease_until,NEW.next_attempt_at,NEW.published_at,NEW.parked_at,
+                NEW.redrive_request_id,NEW.last_error_code,NEW.last_error_at)
+                IS DISTINCT FROM (OLD.attempt_count,OLD.lease_owner,OLD.lease_until,OLD.next_attempt_at,OLD.published_at,
+                    OLD.parked_at,OLD.redrive_request_id,OLD.last_error_code,OLD.last_error_at)
+                AND NOT release_claim AND NOT redrive_release THEN
+            RAISE EXCEPTION 'Only the current import delivery lease or audited redrive may change delivery state' USING ERRCODE='23514';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'Import delivery fencing version advances by exactly one claim' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_outbox_delivery_guard BEFORE UPDATE ON stockrescue.data_import_outbox_delivery
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_outbox_delivery();
+CREATE FUNCTION stockrescue.enqueue_data_import_outbox_delivery() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    INSERT INTO stockrescue.data_import_outbox_delivery(event_id,org_id,run_id) VALUES (NEW.id,NEW.org_id,NEW.run_id);
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_outbox_delivery_enqueue AFTER INSERT ON stockrescue.data_import_outbox_event
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.enqueue_data_import_outbox_delivery();
+COMMENT ON TABLE stockrescue.data_import_outbox_delivery IS 'Fenced Kafka delivery state for immutable import activation events; does not change import business status.';
+
+CREATE TABLE stockrescue.data_import_event_inbox (
+    consumer_name VARCHAR(64) NOT NULL CHECK (consumer_name ~ '^[a-z][a-z0-9.-]{0,63}$'),
+    event_id UUID NOT NULL,
+    org_id UUID NOT NULL,
+    run_id UUID NOT NULL,
+    aggregate_version BIGINT NOT NULL CHECK (aggregate_version>0),
+    payload_digest BYTEA NOT NULL CHECK (octet_length(payload_digest)=32),
+    accepted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(accepted_at)),
+    PRIMARY KEY (consumer_name,event_id),
+    CONSTRAINT data_import_event_inbox_aggregate_unique UNIQUE (consumer_name,org_id,run_id,aggregate_version),
+    CONSTRAINT data_import_event_inbox_event_fk FOREIGN KEY (org_id,run_id,event_id)
+        REFERENCES stockrescue.data_import_outbox_event(org_id,run_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_event_inbox_run_fk FOREIGN KEY (org_id,run_id)
+        REFERENCES stockrescue.data_import_activation_outcome(org_id,run_id) ON DELETE RESTRICT
+);
+CREATE TRIGGER data_import_event_inbox_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_event_inbox
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_event_inbox_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_event_inbox
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE FUNCTION stockrescue.guard_data_import_run() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE allowed BOOLEAN := FALSE; mapping_exists BOOLEAN; approval_exists BOOLEAN; preview_exists BOOLEAN;
+        preview_confirmation_exists BOOLEAN; reconciliation_clean BOOLEAN;
+        header_count INTEGER; invalid_header BOOLEAN;
+BEGIN
+    IF (NEW.id,NEW.org_id,NEW.source_id,NEW.store_id,NEW.dataset_type,NEW.created_by_membership_id,NEW.created_by_user_id,NEW.created_at)
+        IS DISTINCT FROM (OLD.id,OLD.org_id,OLD.source_id,OLD.store_id,OLD.dataset_type,OLD.created_by_membership_id,OLD.created_by_user_id,OLD.created_at)
+        OR (NEW.request_id,NEW.request_digest) IS DISTINCT FROM (OLD.request_id,OLD.request_digest)
+        OR OLD.version=9223372036854775807 OR NEW.version<>OLD.version+1 THEN
+        RAISE EXCEPTION 'Import run identity is fixed and updates advance one version' USING ERRCODE='23514';
+    END IF;
+    IF (NEW.headers,NEW.delimiter,NEW.source_record_count) IS DISTINCT FROM (OLD.headers,OLD.delimiter,OLD.source_record_count)
+        AND NOT (OLD.status='UPLOADED' AND NEW.status='SCANNED') THEN
+        RAISE EXCEPTION 'Scan facts are fixed when structural scanning completes' USING ERRCODE='23514';
+    END IF;
+    IF OLD.status IN ('RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED')
+        OR (OLD.status='COMMITTED' AND NEW.status IS NOT DISTINCT FROM OLD.status) THEN
+        RAISE EXCEPTION 'Terminal import outcomes are immutable' USING ERRCODE='23514';
+    END IF;
+
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+        allowed := CASE OLD.status
+            WHEN 'UPLOADED' THEN NEW.status IN ('SCANNED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'SCANNED' THEN NEW.status IN ('MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'MAPPED' THEN NEW.status IN ('VALIDATING','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'VALIDATING' THEN NEW.status IN ('VALIDATED','VALIDATED_WITH_WARNINGS','REJECTED','FAILED_RECOVERABLE','FAILED_TERMINAL')
+            WHEN 'VALIDATED' THEN NEW.status IN ('PREVIEWED','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'VALIDATED_WITH_WARNINGS' THEN NEW.status IN ('PREVIEWED','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'PREVIEWED' THEN NEW.status IN ('READY_TO_COMMIT','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'READY_TO_COMMIT' THEN NEW.status IN ('COMMITTING','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'COMMITTING' THEN NEW.status IN ('COMMITTED','FAILED_RECOVERABLE','FAILED_TERMINAL')
+            WHEN 'FAILED_RECOVERABLE' THEN NEW.status IN (OLD.retry_status,'FAILED_TERMINAL','ABORTED')
+            WHEN 'COMMITTED' THEN NEW.status='RECONCILED' AND OLD.dataset_type='OPENING_STOCK'
+            ELSE FALSE END;
+        IF NOT allowed THEN
+            RAISE EXCEPTION 'Import run transition is not allowed' USING ERRCODE='23514';
+        END IF;
+        IF NEW.status='SCANNED' THEN
+            SELECT jsonb_array_length(NEW.headers),EXISTS (
+                SELECT 1 FROM jsonb_array_elements(NEW.headers) AS item(value)
+                WHERE jsonb_typeof(item.value)<>'string' OR btrim(item.value #>> '{}')=''
+                    OR char_length(item.value #>> '{}')>128 OR item.value #>> '{}' ~ '[[:cntrl:]]'
+            ) INTO header_count,invalid_header;
+            IF NEW.source_record_count NOT BETWEEN 1 AND 100000 OR header_count NOT BETWEEN 1 AND 100
+                OR NEW.delimiter IS NULL OR NEW.delimiter NOT IN (',',';') OR invalid_header THEN
+                RAISE EXCEPTION 'Structural scan facts are invalid or incomplete' USING ERRCODE='23514';
+            END IF;
+        END IF;
+    END IF;
+
+    IF NEW.mapping_revision IS DISTINCT FROM OLD.mapping_revision THEN
+        IF NEW.status IS DISTINCT FROM 'MAPPED' OR NEW.mapping_revision<>OLD.mapping_revision+1
+            OR OLD.status NOT IN ('SCANNED','MAPPED','VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT')
+            OR NEW.preview_digest IS NOT NULL THEN
+            RAISE EXCEPTION 'Remapping advances one revision and clears the previous preview' USING ERRCODE='23514';
+        END IF;
+        SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_mapping_revision m WHERE m.org_id=NEW.org_id
+            AND m.run_id=NEW.id AND m.revision=NEW.mapping_revision) INTO mapping_exists;
+        IF NOT mapping_exists THEN
+            RAISE EXCEPTION 'Import run mapping revision must exist before it becomes active' USING ERRCODE='23514';
+        END IF;
+    ELSIF NEW.status='MAPPED' AND OLD.status='SCANNED' THEN
+        RAISE EXCEPTION 'The first mapping must advance the mapping revision' USING ERRCODE='23514';
+    END IF;
+
+    IF NEW.preview_digest IS DISTINCT FROM OLD.preview_digest AND NEW.status IS DISTINCT FROM 'PREVIEWED'
+        AND NOT (NEW.status='MAPPED' AND NEW.preview_digest IS NULL) THEN
+        RAISE EXCEPTION 'Preview digests change only on preview or remapping' USING ERRCODE='23514';
+    END IF;
+    IF NEW.status='PREVIEWED' AND NEW.mapping_revision>0 THEN
+        SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_mapping_revision m WHERE m.org_id=NEW.org_id
+            AND m.run_id=NEW.id AND m.revision=NEW.mapping_revision) INTO mapping_exists;
+        IF NOT mapping_exists OR NEW.preview_digest IS NULL THEN
+            RAISE EXCEPTION 'A preview requires an existing mapping revision and digest' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF NEW.status IN ('PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED') THEN
+        SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_preview_manifest m WHERE m.org_id=NEW.org_id
+            AND m.run_id=NEW.id AND m.preview_digest=NEW.preview_digest AND m.mapping_revision=NEW.mapping_revision
+            AND m.validation_revision=NEW.validation_revision) INTO preview_exists;
+        IF NOT preview_exists THEN
+            RAISE EXCEPTION 'A reviewed state requires its immutable generic preview manifest' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF NEW.status IN ('READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED') THEN
+        SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_preview_confirmation c WHERE c.org_id=NEW.org_id
+            AND c.run_id=NEW.id AND c.preview_digest=NEW.preview_digest AND c.mapping_revision=NEW.mapping_revision)
+            INTO preview_confirmation_exists;
+        IF NOT preview_confirmation_exists THEN
+            RAISE EXCEPTION 'A ready import requires confirmation of its exact preview' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF NEW.status='READY_TO_COMMIT' AND NEW.dataset_type='OPENING_STOCK' THEN
+        SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_cutover_approval a WHERE a.org_id=NEW.org_id
+            AND a.run_id=NEW.id AND a.mapping_revision=NEW.mapping_revision AND a.preview_digest=NEW.preview_digest) INTO approval_exists;
+        IF NOT approval_exists THEN
+            RAISE EXCEPTION 'Opening stock requires explicit approval of the current preview' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF NEW.status='RECONCILED' THEN
+        SELECT EXISTS(SELECT 1 FROM stockrescue.inventory_reconciliation_run r WHERE r.org_id=NEW.org_id
+            AND r.store_id=NEW.store_id AND r.id=NEW.reconciliation_run_id AND r.severity='CLEAN') INTO reconciliation_clean;
+        IF NOT reconciliation_clean THEN
+            RAISE EXCEPTION 'Opening readiness requires a clean inventory reconciliation' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF NEW.status='FAILED_RECOVERABLE' THEN
+        IF NEW.retry_status IS DISTINCT FROM OLD.status THEN
+            RAISE EXCEPTION 'Recoverable failure must retain the exact resumable state' USING ERRCODE='23514';
+        END IF;
+    ELSIF OLD.status='FAILED_RECOVERABLE' AND NEW.status=OLD.retry_status THEN
+        IF NEW.retry_status IS NOT NULL THEN
+            RAISE EXCEPTION 'A retry clears its recovery marker' USING ERRCODE='23514';
+        END IF;
+    ELSIF OLD.status='FAILED_RECOVERABLE' AND NEW.status IN ('FAILED_TERMINAL','ABORTED') THEN
+        IF NEW.retry_status IS NOT NULL THEN
+            RAISE EXCEPTION 'A terminal failure or abort clears its recovery marker' USING ERRCODE='23514';
+        END IF;
+    ELSIF NEW.retry_status IS DISTINCT FROM OLD.retry_status THEN
+        RAISE EXCEPTION 'Recovery state changes only when failing or retrying' USING ERRCODE='23514';
+    END IF;
+    IF NEW.validation_revision IS DISTINCT FROM OLD.validation_revision THEN
+        IF NEW.status IS DISTINCT FROM 'VALIDATING' OR NEW.validation_revision<>OLD.validation_revision+1
+            OR OLD.status IS DISTINCT FROM 'MAPPED' THEN
+            RAISE EXCEPTION 'Validation revisions advance only when a mapped run begins validation' USING ERRCODE='23514';
+        END IF;
+    ELSIF NEW.status='VALIDATING' AND OLD.status='MAPPED' THEN
+        RAISE EXCEPTION 'A new validation attempt requires a new revision' USING ERRCODE='23514';
+    END IF;
+    IF NEW.reconciliation_run_id IS DISTINCT FROM OLD.reconciliation_run_id
+        AND NOT (OLD.status='COMMITTED' AND NEW.status='RECONCILED' AND NEW.reconciliation_run_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'Reconciliation evidence is fixed outside final opening reconciliation' USING ERRCODE='23514';
+    END IF;
+    NEW.updated_at := GREATEST(clock_timestamp(),OLD.updated_at);
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_run_guard BEFORE UPDATE ON stockrescue.data_import_run
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_run();
+CREATE TRIGGER data_import_run_no_delete BEFORE DELETE ON stockrescue.data_import_run
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_run_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_run
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE FUNCTION stockrescue.assert_data_import_preview() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NEW.status='PREVIEWED' AND NEW.dataset_type='OPENING_STOCK' AND NOT EXISTS (
+        SELECT 1 FROM stockrescue.data_import_manifest m WHERE m.org_id=NEW.org_id AND m.run_id=NEW.id
+            AND m.mapping_revision=NEW.mapping_revision AND m.preview_digest=NEW.preview_digest
+    ) THEN
+        RAISE EXCEPTION 'An opening preview requires its immutable physical-scope manifest' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_opening_manifest_required AFTER INSERT OR UPDATE ON stockrescue.data_import_run
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_preview();
+
+CREATE FUNCTION stockrescue.assert_data_import_preview_rows() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE expected_rows INTEGER; actual_rows BIGINT;
+BEGIN
+    IF NEW.status='PREVIEWED' THEN
+        SELECT m.record_count INTO expected_rows FROM stockrescue.data_import_preview_manifest m
+            WHERE m.org_id=NEW.org_id AND m.run_id=NEW.id AND m.preview_digest=NEW.preview_digest
+                AND m.mapping_revision=NEW.mapping_revision AND m.validation_revision=NEW.validation_revision;
+        SELECT count(*) INTO actual_rows FROM stockrescue.data_import_preview_row p
+            WHERE p.org_id=NEW.org_id AND p.run_id=NEW.id AND p.preview_digest=NEW.preview_digest
+                AND p.mapping_revision=NEW.mapping_revision AND p.validation_revision=NEW.validation_revision;
+        IF expected_rows IS NULL OR actual_rows<>expected_rows THEN
+            RAISE EXCEPTION 'A preview must contain every validated source row' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_preview_rows_complete AFTER INSERT OR UPDATE ON stockrescue.data_import_run
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_preview_rows();
+
+CREATE FUNCTION stockrescue.assert_data_import_outcome() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NEW.status IN ('COMMITTED','RECONCILED') AND NOT EXISTS (
+        SELECT 1 FROM stockrescue.data_import_activation_outcome o
+        WHERE o.org_id=NEW.org_id AND o.run_id=NEW.id AND o.preview_digest=NEW.preview_digest
+    ) THEN
+        RAISE EXCEPTION 'A committed import run requires its immutable activation outcome' USING ERRCODE='23514';
+    END IF;
+    IF NEW.status IN ('COMMITTED','RECONCILED') AND NOT EXISTS (
+        SELECT 1 FROM stockrescue.data_import_outbox_event e
+        WHERE e.org_id=NEW.org_id AND e.run_id=NEW.id AND e.event_type='ImportActivated'
+    ) THEN
+        RAISE EXCEPTION 'A committed import run requires its transactional activation event' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_run_outcome_required AFTER INSERT OR UPDATE ON stockrescue.data_import_run
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_outcome();
+
+COMMENT ON TABLE stockrescue.data_import_file IS 'Private, bounded uploaded source bytes; application errors, logs and events must never contain raw file contents.';
+COMMENT ON TABLE stockrescue.data_import_staging_row IS 'Immutable tenant-scoped parsed source cells. Staging has no authority to mutate canonical catalog, stores or inventory.';
+COMMENT ON TABLE stockrescue.data_import_provenance IS 'Immutable source identity revisions bound to exact file, staged row, mapping and schema digests.';
+COMMENT ON TABLE stockrescue.data_import_manifest IS 'Immutable single-store opening scope, physical count, source document and preview binding.';
+COMMENT ON TABLE stockrescue.data_import_activation_outcome IS 'One immutable durable outcome per successfully activated import; canonical writes and activation event must share its transaction.';
+
 COMMENT ON TABLE stockrescue.transfer_outbox_event IS 'Immutable transfer aggregate facts published after the PostgreSQL transaction commits.';
 COMMENT ON TABLE stockrescue.transfer_outbox_delivery IS 'Leased, fenced at-least-once publication state for transfer aggregate events.';
 COMMENT ON TABLE stockrescue.transfer_inbox IS 'Dedupe and deferred application record for transfer aggregate events; stock remains controlled by the inventory journal.';
+
+CREATE TABLE stockrescue.sales_history_observation (
+    id UUID PRIMARY KEY,
+    org_id UUID NOT NULL,
+    dataset_type VARCHAR(24) NOT NULL CHECK (dataset_type IN ('DAILY_SALES','AVAILABILITY')),
+    store_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    business_date DATE NOT NULL,
+    store_timezone VARCHAR(100) NOT NULL CHECK (store_timezone=btrim(store_timezone) AND length(store_timezone) BETWEEN 1 AND 100),
+    source_id UUID NOT NULL,
+    source_identity_id UUID NOT NULL,
+    created_by_run_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+    CONSTRAINT sales_history_observation_org_identity UNIQUE (org_id,id),
+    CONSTRAINT sales_history_business_grain UNIQUE (org_id,dataset_type,store_id,product_id,business_date),
+    CONSTRAINT sales_history_observation_identity_fk FOREIGN KEY (org_id,source_identity_id,source_id,dataset_type)
+        REFERENCES stockrescue.data_import_source_identity(org_id,id,source_id,dataset_type) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_observation_run_fk FOREIGN KEY (org_id,created_by_run_id,source_id,dataset_type)
+        REFERENCES stockrescue.data_import_run(org_id,id,source_id,dataset_type) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_observation_store_scope_fk FOREIGN KEY (org_id,created_by_run_id,store_id)
+        REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_observation_store_fk FOREIGN KEY (org_id,store_id)
+        REFERENCES stockrescue.store(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_observation_product_fk FOREIGN KEY (org_id,product_id)
+        REFERENCES stockrescue.product(org_id,id) ON DELETE RESTRICT
+);
+CREATE INDEX sales_history_observation_date_idx
+    ON stockrescue.sales_history_observation(org_id,store_id,dataset_type,business_date DESC,id DESC);
+CREATE FUNCTION stockrescue.guard_sales_history_observation_insert() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; run_dataset TEXT; run_source UUID; run_store UUID; identity_external TEXT;
+BEGIN
+    SELECT status,dataset_type,source_id,store_id INTO run_status,run_dataset,run_source,run_store
+        FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.created_by_run_id FOR UPDATE;
+    IF run_status IS DISTINCT FROM 'COMMITTING' OR run_dataset IS DISTINCT FROM NEW.dataset_type
+        OR run_source IS DISTINCT FROM NEW.source_id OR run_store IS DISTINCT FROM NEW.store_id THEN
+        RAISE EXCEPTION 'Historical observations can be created only inside their scoped activation' USING ERRCODE='23514';
+    END IF;
+    SELECT external_id INTO identity_external FROM stockrescue.data_import_source_identity
+        WHERE org_id=NEW.org_id AND id=NEW.source_identity_id AND source_id=NEW.source_id
+            AND dataset_type=NEW.dataset_type FOR UPDATE;
+    IF identity_external IS NULL OR identity_external IS DISTINCT FROM
+        ('observation:' || NEW.store_id::text || ':' || NEW.product_id::text || ':' || NEW.business_date::text) THEN
+        RAISE EXCEPTION 'Historical observation identity or canonical reference is unavailable' USING ERRCODE='23514';
+    END IF;
+    PERFORM 1 FROM stockrescue.store s WHERE s.org_id=NEW.org_id AND s.id=NEW.store_id
+        AND s.active AND s.zone_id=NEW.store_timezone FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Historical observation store or timezone changed' USING ERRCODE='23514'; END IF;
+    PERFORM 1 FROM stockrescue.product p WHERE p.org_id=NEW.org_id AND p.id=NEW.product_id AND p.active FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Historical observation product is inactive' USING ERRCODE='23514'; END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER sales_history_observation_insert_guard BEFORE INSERT ON stockrescue.sales_history_observation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_sales_history_observation_insert();
+CREATE TRIGGER sales_history_observation_immutable BEFORE UPDATE OR DELETE ON stockrescue.sales_history_observation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER sales_history_observation_no_truncate BEFORE TRUNCATE ON stockrescue.sales_history_observation
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.sales_history_revision (
+    org_id UUID NOT NULL,
+    observation_id UUID NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 1000000),
+    dataset_type VARCHAR(24) NOT NULL CHECK (dataset_type IN ('DAILY_SALES','AVAILABILITY')),
+    sold_quantity BIGINT CHECK (sold_quantity IS NULL OR sold_quantity>=0),
+    in_stock_flag BOOLEAN,
+    source_reference VARCHAR(256) NOT NULL CHECK (source_reference=btrim(source_reference)
+        AND length(source_reference) BETWEEN 1 AND 256 AND source_reference !~ '[[:cntrl:]]'),
+    quality_flag VARCHAR(24) NOT NULL CHECK (quality_flag IN ('SOURCE_REPORTED','CORRECTED')),
+    source_identity_id UUID NOT NULL,
+    provenance_revision INTEGER,
+    import_run_id UUID,
+    file_id UUID,
+    scan_generation INTEGER,
+    record_number INTEGER,
+    mapping_revision INTEGER,
+    supersedes_revision INTEGER,
+    corrected_by_membership_id UUID,
+    corrected_by_user_id UUID,
+    correction_request_id UUID,
+    request_digest BYTEA CHECK (request_digest IS NULL OR octet_length(request_digest)=32),
+    correction_reason VARCHAR(500),
+    audit_entry_id UUID,
+    known_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(known_at)),
+    PRIMARY KEY (org_id,observation_id,revision),
+    CONSTRAINT sales_history_revision_observation_fk FOREIGN KEY (org_id,observation_id)
+        REFERENCES stockrescue.sales_history_observation(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_supersedes_fk FOREIGN KEY (org_id,observation_id,supersedes_revision)
+        REFERENCES stockrescue.sales_history_revision(org_id,observation_id,revision) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_identity_fk FOREIGN KEY (org_id,source_identity_id)
+        REFERENCES stockrescue.data_import_source_identity(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_provenance_fk FOREIGN KEY (org_id,source_identity_id,provenance_revision)
+        REFERENCES stockrescue.data_import_provenance(org_id,source_identity_id,revision) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_run_fk FOREIGN KEY (org_id,import_run_id)
+        REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_file_fk FOREIGN KEY (org_id,import_run_id,file_id)
+        REFERENCES stockrescue.data_import_file(org_id,run_id,id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_row_fk FOREIGN KEY (org_id,import_run_id,file_id,scan_generation,record_number)
+        REFERENCES stockrescue.data_import_staging_row(org_id,run_id,file_id,scan_generation,record_number) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_actor_fk FOREIGN KEY (org_id,corrected_by_membership_id,corrected_by_user_id)
+        REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_audit_fk FOREIGN KEY (org_id,audit_entry_id)
+        REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT sales_history_revision_request_unique UNIQUE (org_id,correction_request_id),
+    CONSTRAINT sales_history_revision_measurement_shape CHECK ((sold_quantity IS NOT NULL)<>(in_stock_flag IS NOT NULL)),
+    CONSTRAINT sales_history_revision_correction_reason_valid CHECK (correction_reason IS NULL OR
+        (length(btrim(correction_reason)) BETWEEN 1 AND 500 AND correction_reason !~ '[[:cntrl:]]')),
+    CONSTRAINT sales_history_revision_origin_shape CHECK (
+        (quality_flag='SOURCE_REPORTED' AND provenance_revision IS NOT NULL AND import_run_id IS NOT NULL AND file_id IS NOT NULL
+            AND scan_generation IS NOT NULL AND record_number IS NOT NULL AND mapping_revision IS NOT NULL
+            AND supersedes_revision IS NULL AND corrected_by_membership_id IS NULL AND corrected_by_user_id IS NULL
+            AND correction_request_id IS NULL AND request_digest IS NULL AND correction_reason IS NULL AND audit_entry_id IS NULL)
+        OR (quality_flag='CORRECTED' AND provenance_revision IS NULL AND import_run_id IS NULL AND file_id IS NULL AND scan_generation IS NULL
+            AND record_number IS NULL AND mapping_revision IS NULL AND supersedes_revision IS NOT NULL
+            AND corrected_by_membership_id IS NOT NULL AND corrected_by_user_id IS NOT NULL
+            AND correction_request_id IS NOT NULL AND request_digest IS NOT NULL
+            AND correction_reason IS NOT NULL AND audit_entry_id IS NOT NULL))
+);
+CREATE INDEX sales_history_revision_known_at_idx
+    ON stockrescue.sales_history_revision(org_id,observation_id,known_at DESC,revision DESC);
+CREATE FUNCTION stockrescue.guard_sales_history_revision_insert() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE parent_dataset TEXT; parent_source UUID; parent_identity UUID; latest_revision INTEGER;
+        run_status TEXT; run_dataset TEXT; run_source UUID; run_mapping INTEGER; source_mapping BYTEA;
+        file_hash BYTEA; row_hash BYTEA; audit_matches BOOLEAN; latest_known_at TIMESTAMPTZ;
+BEGIN
+    SELECT dataset_type,source_id,source_identity_id INTO parent_dataset,parent_source,parent_identity
+        FROM stockrescue.sales_history_observation WHERE org_id=NEW.org_id AND id=NEW.observation_id FOR UPDATE;
+    IF NOT FOUND OR parent_dataset IS DISTINCT FROM NEW.dataset_type OR parent_source IS NULL
+        OR parent_identity IS DISTINCT FROM NEW.source_identity_id THEN
+        RAISE EXCEPTION 'Historical revision must remain bound to its immutable observation source' USING ERRCODE='23514';
+    END IF;
+    SELECT coalesce(max(revision),0),max(known_at) INTO latest_revision,latest_known_at FROM stockrescue.sales_history_revision
+        WHERE org_id=NEW.org_id AND observation_id=NEW.observation_id;
+    IF NEW.revision<>latest_revision+1 THEN
+        RAISE EXCEPTION 'Historical revisions must advance one immutable source version' USING ERRCODE='23514';
+    END IF;
+    NEW.known_at := greatest(clock_timestamp(),coalesce(latest_known_at+interval '1 microsecond',clock_timestamp()));
+    IF NEW.quality_flag='SOURCE_REPORTED' THEN
+        SELECT status,dataset_type,source_id,mapping_revision INTO run_status,run_dataset,run_source,run_mapping
+            FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.import_run_id FOR UPDATE;
+        IF latest_revision<>0 OR NEW.revision<>1 OR run_status IS DISTINCT FROM 'COMMITTING'
+            OR run_dataset IS DISTINCT FROM NEW.dataset_type OR run_source IS DISTINCT FROM parent_source
+            OR run_mapping IS DISTINCT FROM NEW.mapping_revision THEN
+            RAISE EXCEPTION 'Source-reported observations require their committing import run' USING ERRCODE='23514';
+        END IF;
+        SELECT mapping_sha256 INTO source_mapping FROM stockrescue.data_import_mapping_revision
+            WHERE org_id=NEW.org_id AND run_id=NEW.import_run_id AND revision=NEW.mapping_revision;
+        SELECT raw_sha256 INTO file_hash FROM stockrescue.data_import_file
+            WHERE org_id=NEW.org_id AND run_id=NEW.import_run_id AND id=NEW.file_id;
+        SELECT raw_row_sha256 INTO row_hash FROM stockrescue.data_import_staging_row
+            WHERE org_id=NEW.org_id AND run_id=NEW.import_run_id AND file_id=NEW.file_id
+                AND scan_generation=NEW.scan_generation AND record_number=NEW.record_number;
+        IF source_mapping IS NULL OR file_hash IS NULL OR row_hash IS NULL THEN
+            RAISE EXCEPTION 'Historical observation must bind its exact mapped source row' USING ERRCODE='23514';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM stockrescue.data_import_provenance p
+            WHERE p.org_id=NEW.org_id AND p.source_identity_id=NEW.source_identity_id
+                AND p.revision=NEW.provenance_revision
+                AND p.run_id=NEW.import_run_id AND p.file_id=NEW.file_id AND p.scan_generation=NEW.scan_generation
+                AND p.record_number=NEW.record_number AND p.mapping_revision=NEW.mapping_revision) THEN
+            RAISE EXCEPTION 'Historical observation must bind its exact immutable source provenance' USING ERRCODE='23514';
+        END IF;
+    ELSE
+        SELECT coalesce(max(revision),0) INTO latest_revision FROM stockrescue.sales_history_revision
+            WHERE org_id=NEW.org_id AND observation_id=NEW.observation_id;
+        IF NEW.revision<>latest_revision+1 OR NEW.supersedes_revision<>latest_revision THEN
+            RAISE EXCEPTION 'A correction must supersede the exact current historical revision' USING ERRCODE='23514';
+        END IF;
+        SELECT EXISTS(SELECT 1 FROM stockrescue.audit_entry a WHERE a.org_id=NEW.org_id AND a.id=NEW.audit_entry_id
+            AND a.actor_user_id=NEW.corrected_by_user_id AND a.resource_type='sales-history-observation'
+            AND a.resource_id=NEW.observation_id AND a.action='SALES_HISTORY_OBSERVATION_CORRECTED') INTO audit_matches;
+        IF NOT audit_matches THEN
+            RAISE EXCEPTION 'A corrected observation requires its matching actor audit' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER sales_history_revision_insert_guard BEFORE INSERT ON stockrescue.sales_history_revision
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_sales_history_revision_insert();
+CREATE TRIGGER sales_history_revision_immutable BEFORE UPDATE OR DELETE ON stockrescue.sales_history_revision
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER sales_history_revision_no_truncate BEFORE TRUNCATE ON stockrescue.sales_history_revision
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE FUNCTION stockrescue.assert_sales_history_has_revision() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM stockrescue.sales_history_revision r
+        WHERE r.org_id=NEW.org_id AND r.observation_id=NEW.id AND r.revision=1) THEN
+        RAISE EXCEPTION 'A historical observation requires its initial immutable source revision' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER sales_history_initial_revision_required AFTER INSERT ON stockrescue.sales_history_observation
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_sales_history_has_revision();
+
+COMMENT ON TABLE stockrescue.sales_history_observation IS 'One tenant-scoped analytical stream per dataset, store, product and business-local date; a competing source cannot silently double-count the same grain.';
+COMMENT ON TABLE stockrescue.sales_history_revision IS 'Append-only source-reported or explicitly corrected historical observations, ordered by server-known time and immutable supersession.';
+
+CREATE FUNCTION stockrescue.guard_import_onboarding_inventory_command() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE onboarding BOOLEAN;
+BEGIN
+    SELECT import_onboarding INTO onboarding FROM stockrescue.store
+        WHERE org_id=NEW.org_id AND id=NEW.store_id FOR SHARE;
+    IF NOT coalesce(onboarding,FALSE) THEN RETURN NEW; END IF;
+    IF NEW.operation='RECONCILE' THEN RETURN NEW; END IF;
+    IF NEW.operation='OPENING_BALANCE' AND EXISTS (
+        SELECT 1 FROM stockrescue.data_import_run r
+        JOIN stockrescue.data_import_cutover_approval a ON a.org_id=r.org_id AND a.run_id=r.id
+            AND a.preview_digest=r.preview_digest
+        JOIN stockrescue.data_import_manifest m ON m.org_id=a.org_id AND m.run_id=a.run_id
+            AND m.id=a.manifest_id AND m.preview_digest=a.preview_digest AND m.scope_digest=a.scope_digest
+        WHERE r.org_id=NEW.org_id AND r.store_id=NEW.store_id AND r.dataset_type='OPENING_STOCK'
+            AND r.status='COMMITTING' AND r.preview_digest IS NOT DISTINCT FROM m.preview_digest
+            AND a.approved_by_user_id=NEW.actor_user_id AND a.confirmed AND m.complete_physical_scope
+    ) THEN RETURN NEW; END IF;
+    IF NEW.operation<>'OPENING_BALANCE' AND EXISTS (
+        SELECT 1 FROM stockrescue.data_import_cutover_activation c
+        JOIN stockrescue.data_import_run r ON r.org_id=c.org_id AND r.id=c.run_id
+            AND r.store_id=c.store_id AND r.status='RECONCILED'
+        WHERE c.org_id=NEW.org_id AND c.store_id=NEW.store_id
+    ) THEN RETURN NEW; END IF;
+    RAISE EXCEPTION 'Imported store inventory is gated until its approved opening is reconciled' USING ERRCODE='23514';
+END;
+$$;
+CREATE TRIGGER inventory_import_onboarding_command_guard BEFORE INSERT ON stockrescue.inventory_command_receipt
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_import_onboarding_inventory_command();
+
+CREATE FUNCTION stockrescue.assert_opening_inventory_activation() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NEW.operation='OPENING_BALANCE' AND NOT EXISTS (
+        SELECT 1 FROM stockrescue.data_import_cutover_activation c
+        WHERE c.org_id=NEW.org_id AND c.store_id=NEW.store_id AND c.inventory_command_id=NEW.id
+    ) THEN
+        RAISE EXCEPTION 'An opening ledger command requires its complete approved and reconciled cutover record' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER inventory_opening_activation_required AFTER INSERT ON stockrescue.inventory_command_receipt
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_opening_inventory_activation();
+
+CREATE FUNCTION stockrescue.guard_import_onboarding_transfer() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE gated BOOLEAN;
+BEGIN
+    SELECT EXISTS(SELECT 1 FROM stockrescue.store s WHERE s.org_id=NEW.org_id AND s.id IN
+            (NEW.source_store_id,NEW.destination_store_id) AND s.import_onboarding
+        AND NOT EXISTS (SELECT 1 FROM stockrescue.data_import_cutover_activation c
+            JOIN stockrescue.data_import_run r ON r.org_id=c.org_id AND r.id=c.run_id AND r.status='RECONCILED'
+            WHERE c.org_id=s.org_id AND c.store_id=s.id)) INTO gated;
+    IF gated THEN
+        RAISE EXCEPTION 'Imported stores cannot participate in transfers before opening reconciliation' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER transfer_import_onboarding_guard BEFORE INSERT OR UPDATE ON stockrescue.transfer_order
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_import_onboarding_transfer();

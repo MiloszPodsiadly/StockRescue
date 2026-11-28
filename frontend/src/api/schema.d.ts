@@ -193,6 +193,281 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{organizationId}/data-imports/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List bounded current import runs visible to the organization member and their assigned stores */
+        get: operations["listDataImportRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect a durable import run and a bounded keyset page of parsed values */
+        get: operations["getDataImportRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/abort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Safely abort an import before activation and return the durable outcome */
+        post: operations["abortDataImportRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Atomically activate one exact, confirmed store, catalog, lot or historical observation preview */
+        post: operations["activateDataImportRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/cutover-approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Independently approve the exact current physical count for an import-onboarding store */
+        post: operations["approveOpeningCutover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/event-delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read event delivery separately from business activation status */
+        get: operations["getDataImportEventDelivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/event-delivery/redrives": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request an audited retry of the same immutable activation event */
+        post: operations["requestDataImportEventRedrive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one bounded page of issues from one immutable validation revision */
+        get: operations["listDataImportIssues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/issues.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a bounded, formula-neutralized CSV page of safe validation issues */
+        get: operations["exportDataImportIssueReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/mapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the exact persisted mapping revision for a resumable import run */
+        get: operations["getDataImportMapping"];
+        put?: never;
+        /** Save an immutable, explicitly versioned mapping for a scanned import */
+        post: operations["saveDataImportMapping"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one bounded preview page at an exact mapping and validation revision */
+        get: operations["getDataImportPreview"];
+        put?: never;
+        /** Materialize an immutable dry-run manifest bound to the current validation and canonical reference revisions */
+        post: operations["createDataImportPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/preview/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge warnings and confirm the exact current preview fingerprint */
+        post: operations["confirmDataImportPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/validation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate the active mapping without writing canonical business data */
+        post: operations["validateDataImportRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the current member's organization and assigned-store import sources */
+        get: operations["listDataImportSources"];
+        put?: never;
+        /** Organization administrator registers an immutable organization or store-scoped source identity */
+        post: operations["registerDataImportSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/templates/{dataset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Return the versioned canonical fields for a supported import dataset */
+        get: operations["getDataImportTemplate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/data-imports/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload a bounded UTF-8 CSV and atomically persist its private file and parsed staging rows */
+        post: operations["uploadImportCsv"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{organizationId}/food-safety-profiles/{productCategory}/{temperatureClass}/versions": {
         parameters: {
             query?: never;
@@ -1090,6 +1365,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{organizationId}/stores/{storeId}/sales-history/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one bounded store-scoped analytical history page as known at a chosen time */
+        get: operations["querySalesHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{organizationId}/stores/{storeId}/sales-history/{kind}/{observationId}/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Append an explicit audited correction to one historical observation */
+        post: operations["correctSalesHistoryObservation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{organizationId}/stores/{storeId}/storage-locations": {
         parameters: {
             query?: never;
@@ -1913,8 +2222,32 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AbortView: {
+            idempotentReplay?: boolean;
+            /** Format: uuid */
+            runId?: string;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            /** Format: int64 */
+            version?: number;
+        };
         AcceptInvitationRequest: {
             token: string;
+        };
+        ActivationResult: {
+            /** Format: date-time */
+            activatedAt?: string;
+            /** @enum {string} */
+            dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+            idempotentReplay?: boolean;
+            outcome?: {
+                [key: string]: unknown;
+            };
+            previewSha256?: string;
+            /** Format: uuid */
+            runId?: string;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
         };
         AllocationPageResponse: {
             hasMore: boolean;
@@ -1937,7 +2270,7 @@ export interface components {
         };
         ApiProblem: {
             /** @enum {string} */
-            code: "ACCESS_DENIED" | "ACCESS_CONFLICT" | "ACCESS_RATE_LIMITED" | "ALLOCATION_UNAVAILABLE" | "AUTH_RATE_LIMITED" | "AUTH_REQUIRED" | "CSRF_INVALID" | "CATALOG_CONFLICT" | "CATALOG_INACTIVE" | "GTIN_REVIEW_REQUIRED" | "CONFIGURATION_CONFLICT" | "CONFIGURATION_INACTIVE" | "INCOMPATIBLE_ZONES" | "IDEMPOTENCY_CONFLICT" | "INSUFFICIENT_STOCK" | "INTERNAL_ERROR" | "INVALID_CORRELATION_ID" | "INVALID_CREDENTIALS" | "INVALID_REQUEST" | "INVITATION_UNAVAILABLE" | "INVENTORY_CONFLICT" | "INVENTORY_FROZEN" | "INVENTORY_INACTIVE" | "INVENTORY_NOT_INITIALIZED" | "LOT_NOT_ELIGIBLE" | "NO_FUTURE_REVISIONS" | "ONBOARDING_CONFLICT" | "ORGANIZATION_REQUIRED" | "REQUEST_TOO_LARGE" | "RECEIPT_ALREADY_RECORDED" | "RESOURCE_NOT_FOUND" | "SERVICE_UNAVAILABLE" | "SCHEDULED_REVISIONS_PENDING" | "SESSION_EXPIRED" | "STORE_CONFLICT" | "STORE_INACTIVE" | "ZONE_IMPACT_CHANGED" | "ZONE_HAS_ACTIVE_LOCATIONS";
+            code: "ACCESS_DENIED" | "ACCESS_CONFLICT" | "ACCESS_RATE_LIMITED" | "ALLOCATION_UNAVAILABLE" | "AUTH_RATE_LIMITED" | "AUTH_REQUIRED" | "CSRF_INVALID" | "CATALOG_CONFLICT" | "CATALOG_INACTIVE" | "GTIN_REVIEW_REQUIRED" | "CONFIGURATION_CONFLICT" | "CONFIGURATION_INACTIVE" | "INCOMPATIBLE_ZONES" | "IDEMPOTENCY_CONFLICT" | "INSUFFICIENT_STOCK" | "INTERNAL_ERROR" | "IMPORT_CONFLICT" | "IMPORT_INVALID_CSV" | "IMPORT_QUOTA_EXCEEDED" | "IMPORT_RATE_LIMITED" | "INVALID_CORRELATION_ID" | "INVALID_CREDENTIALS" | "INVALID_REQUEST" | "INVITATION_UNAVAILABLE" | "INVENTORY_CONFLICT" | "INVENTORY_FROZEN" | "INVENTORY_INACTIVE" | "INVENTORY_NOT_INITIALIZED" | "LOT_NOT_ELIGIBLE" | "NO_FUTURE_REVISIONS" | "ONBOARDING_CONFLICT" | "ORGANIZATION_REQUIRED" | "REQUEST_TOO_LARGE" | "RECEIPT_ALREADY_RECORDED" | "RESOURCE_NOT_FOUND" | "SERVICE_UNAVAILABLE" | "SCHEDULED_REVISIONS_PENDING" | "SESSION_EXPIRED" | "STORE_CONFLICT" | "STORE_INACTIVE" | "ZONE_IMPACT_CHANGED" | "ZONE_HAS_ACTIVE_LOCATIONS";
             correlationId: string;
             detail: string;
             /** Format: int32 */
@@ -2044,6 +2377,11 @@ export interface components {
             reference: string | null;
             source: string;
         };
+        ColumnMapping: {
+            ignored?: boolean;
+            sourceColumn?: string;
+            targetField?: string;
+        };
         CommandResponse: {
             /** Format: uuid */
             commandId: string;
@@ -2085,6 +2423,27 @@ export interface components {
              */
             temperatureClass: "AMBIENT" | "CHILLED" | "FROZEN";
         };
+        ConfirmationRequest: {
+            acknowledgeWarnings?: boolean;
+            previewSha256?: string;
+            /** @enum {string} */
+            storeCreationMode?: "IMPORT_ONBOARDING";
+        };
+        ConfirmationView: {
+            acknowledgedWarnings?: boolean;
+            /** Format: date-time */
+            confirmedAt?: string;
+            idempotentReplay?: boolean;
+            /** Format: int32 */
+            mappingRevision?: number;
+            /** Format: uuid */
+            previewId?: string;
+            previewSha256?: string;
+            /** Format: uuid */
+            runId?: string;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+        };
         CorrectLotMetadataRequest: {
             dateMarking: components["schemas"]["DateMarkingRequest"];
             /** @description Explicit review of replacement evidence */
@@ -2099,6 +2458,21 @@ export interface components {
             reason: string;
             /** Format: uuid */
             requestId: string;
+        };
+        CorrectionRequest: {
+            inStockFlag?: boolean;
+            reason: string;
+            /** Format: uuid */
+            requestId: string;
+            /** Format: int64 */
+            soldQuantity?: number;
+            sourceReference: string;
+            /** Format: int32 */
+            supersedesRevision: number;
+        };
+        CorrectionResponse: {
+            idempotentReplay?: boolean;
+            observation?: components["schemas"]["SalesHistoryObservation"];
         };
         CostRevisionRequest: {
             costAmount: string;
@@ -2203,6 +2577,83 @@ export interface components {
         };
         CurrencyOptions: {
             codes: string[];
+        };
+        CutoverApprovalRequest: {
+            confirmed?: boolean;
+            previewSha256?: string;
+        };
+        CutoverApprovalView: {
+            /** Format: uuid */
+            approvalId?: string;
+            /** Format: date-time */
+            approvedAt?: string;
+            idempotentReplay?: boolean;
+            previewSha256?: string;
+            /** Format: uuid */
+            runId?: string;
+            scopeSha256?: string;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+        };
+        DataImportEventDelivery: {
+            /** Format: int32 */
+            attemptCount?: number;
+            businessStatus?: string;
+            /** Format: int64 */
+            claimVersion?: number;
+            deliveryStatus?: string;
+            /** Format: uuid */
+            eventId?: string;
+            lastErrorCode?: string;
+            /** Format: date-time */
+            nextAttemptAt?: string;
+            /** Format: date-time */
+            parkedAt?: string;
+            /** Format: date-time */
+            publishedAt?: string;
+            /** Format: uuid */
+            runId?: string;
+            sourceFingerprint?: string;
+        };
+        DataImportEventRedriveRequest: {
+            evidenceReference: string;
+            /** Format: int32 */
+            expectedAttemptCount: number;
+            /** Format: int64 */
+            expectedClaimVersion: number;
+            reason: string;
+            /** Format: uuid */
+            requestId: string;
+            sourceFingerprint: string;
+        };
+        DataImportEventRedriveResult: {
+            /** Format: int32 */
+            attemptCount?: number;
+            /** Format: int64 */
+            claimVersion?: number;
+            /** Format: uuid */
+            eventId?: string;
+            lastErrorCode?: string;
+            /** Format: date-time */
+            nextAttemptAt?: string;
+            /** Format: date-time */
+            publishedAt?: string;
+            /** Format: uuid */
+            requestId?: string;
+            sourceFingerprint?: string;
+            state?: string;
+        };
+        DataImportSource: {
+            displayName?: string;
+            /** Format: uuid */
+            id?: string;
+            key?: string;
+            /** @enum {string} */
+            kind?: "POS" | "ERP" | "SPREADSHEET" | "MANUAL_EXPORT" | "OTHER";
+            /** Format: uuid */
+            organizationId?: string;
+            /** Format: uuid */
+            storeId?: string;
         };
         DateMarkingRequest: {
             labeledValue?: string;
@@ -2421,6 +2872,16 @@ export interface components {
             /** @description Cursor for the next historical page, or null when complete */
             nextCursor: string | null;
         };
+        ImportMapping: {
+            /** @enum {string} */
+            dateFormat?: "NONE" | "ISO_8601";
+            fields?: {
+                [key: string]: string;
+            };
+            ignoredColumns?: string[];
+            /** @enum {string} */
+            quantityFormat?: "NONE" | "INTEGER_EA";
+        };
         IntentInspectionResponse: {
             committedOutcome: components["schemas"]["InventoryCommandResponse"] | null;
             committedReceiptOutcome: components["schemas"]["ReceiptDocumentResponse"] | null;
@@ -2588,6 +3049,32 @@ export interface components {
             reason: string;
             storeGrants: components["schemas"]["PlannedGrantRequest"][];
         };
+        IssuePage: {
+            /** Format: int32 */
+            blockingCount?: number;
+            hasMore?: boolean;
+            items?: components["schemas"]["IssueView"][];
+            /** Format: uuid */
+            nextAfterIssueId?: string;
+            /** Format: uuid */
+            runId?: string;
+            /** Format: int32 */
+            validationRevision?: number;
+            /** Format: int32 */
+            warningCount?: number;
+        };
+        IssueView: {
+            code?: string;
+            fieldKey?: string;
+            /** Format: uuid */
+            id?: string;
+            /** Format: int32 */
+            recordNumber?: number;
+            /** Format: date-time */
+            recordedAt?: string;
+            safeMessage?: string;
+            severity?: string;
+        };
         JsonNode: {
             array?: boolean;
             bigDecimal?: boolean;
@@ -2732,6 +3219,25 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        MappingRequest: {
+            columns?: components["schemas"]["ColumnMapping"][];
+            /** @enum {string} */
+            dateFormat?: "NONE" | "ISO_8601";
+            /** @enum {string} */
+            quantityFormat?: "NONE" | "INTEGER_EA";
+        };
+        MappingView: {
+            mapping?: components["schemas"]["ImportMapping"];
+            /** Format: int32 */
+            mappingRevision?: number;
+            mappingSha256?: string;
+            /** Format: uuid */
+            runId?: string;
+            /** Format: int32 */
+            schemaVersion?: number;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+        };
         MemberPage: {
             hasMore: boolean;
             items: components["schemas"]["MemberResponse"][];
@@ -2769,17 +3275,42 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            operation: "RECEIVE" | "RESERVE" | "RELEASE" | "ADJUST" | "WRITE_OFF" | "QUARANTINE" | "HOLD" | "RELEASE_HOLD" | "SALE" | "VERIFY_ZERO" | "RECONCILE" | "REMEDIATE" | "TRANSFER_RESERVE" | "TRANSFER_RELEASE" | "TRANSFER_OUT" | "TRANSFER_IN" | "TRANSFER_RETURN";
+            operation: "RECEIVE" | "RESERVE" | "RELEASE" | "ADJUST" | "WRITE_OFF" | "QUARANTINE" | "HOLD" | "RELEASE_HOLD" | "SALE" | "OPENING_BALANCE" | "VERIFY_ZERO" | "RECONCILE" | "REMEDIATE" | "TRANSFER_RESERVE" | "TRANSFER_RELEASE" | "TRANSFER_OUT" | "TRANSFER_IN" | "TRANSFER_RETURN";
             /** Format: int64 */
             positionVersion: number;
             reason: string;
             /** Format: date-time */
             recordedAt: string;
         };
+        ObservationPage: {
+            /** Format: date-time */
+            asKnownAt?: string;
+            /** Format: date */
+            fromDate?: string;
+            hasMore?: boolean;
+            items?: components["schemas"]["SalesHistoryObservation"][];
+            /** @enum {string} */
+            kind?: "DAILY_SALES" | "AVAILABILITY";
+            /** Format: date */
+            nextAfterDate?: string;
+            /** Format: uuid */
+            nextAfterId?: string;
+            /** Format: uuid */
+            storeId?: string;
+            /** Format: date */
+            toDate?: string;
+        };
         OnboardingRequest: {
             name: string;
             /** Format: uuid */
             requestId: string;
+        };
+        OpeningCountEvidence: {
+            completePhysicalScope?: boolean;
+            /** Format: date-time */
+            cutoverAt: string;
+            sourceDocumentReference?: string;
+            sourceDocumentType?: string;
         };
         OperatorClassificationConfirmationDetails: {
             /** Format: uuid */
@@ -2847,9 +3378,9 @@ export interface components {
             items: components["schemas"]["IntentSummary"][];
         };
         PermissionsResponse: {
-            allStoreActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY")[];
+            allStoreActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY" | "PREPARE_DATA_IMPORT" | "APPROVE_CUTOVER")[];
             organization: components["schemas"]["OrganizationResponse"];
-            organizationActions: ("READ_ORGANIZATION" | "MANAGE_ACCESS" | "CREATE_STORE" | "MANAGE_TRANSPORT_LANES" | "READ_CATALOG" | "MANAGE_CATALOG" | "MANAGE_FOOD_SAFETY_POLICY" | "RECORD_LOT_SAFETY_EVIDENCE")[];
+            organizationActions: ("READ_ORGANIZATION" | "MANAGE_ACCESS" | "CREATE_STORE" | "MANAGE_TRANSPORT_LANES" | "READ_CATALOG" | "MANAGE_CATALOG" | "MANAGE_FOOD_SAFETY_POLICY" | "RECORD_LOT_SAFETY_EVIDENCE" | "MANAGE_DATA_IMPORTS")[];
             storeGrants: components["schemas"]["StorePermissionResponse"][];
         };
         PlannedGrantRequest: {
@@ -2888,6 +3419,73 @@ export interface components {
             /** Format: uuid */
             transferId?: string;
         };
+        PreviewPage: {
+            /** Format: int32 */
+            createCount?: number;
+            hasMore?: boolean;
+            items?: components["schemas"]["PreviewRowView"][];
+            manifestJson?: string;
+            /** Format: int32 */
+            mappingRevision?: number;
+            /** Format: int32 */
+            nextAfterRecordNumber?: number;
+            normalizedSha256?: string;
+            /** Format: uuid */
+            previewId?: string;
+            previewSha256?: string;
+            /** Format: int32 */
+            recordCount?: number;
+            /** Format: int32 */
+            reuseCount?: number;
+            /** Format: uuid */
+            runId?: string;
+            /** Format: int32 */
+            validationRevision?: number;
+            /** Format: int32 */
+            warningCount?: number;
+        };
+        PreviewRequest: {
+            openingCountEvidence?: components["schemas"]["OpeningCountEvidence"];
+            /** @enum {string} */
+            storeCreationMode?: "IMPORT_ONBOARDING";
+        };
+        PreviewRowView: {
+            canonicalSha256?: string;
+            canonicalValues?: {
+                [key: string]: string;
+            };
+            plannedAction?: string;
+            /** Format: int32 */
+            recordNumber?: number;
+            resolution?: {
+                [key: string]: unknown;
+            };
+        };
+        PreviewView: {
+            /** Format: int32 */
+            createCount?: number;
+            manifestJson?: string;
+            /** Format: int32 */
+            mappingRevision?: number;
+            normalizedSha256?: string;
+            /** Format: uuid */
+            previewId?: string;
+            previewSha256?: string;
+            /** Format: int32 */
+            recordCount?: number;
+            /** Format: int32 */
+            reuseCount?: number;
+            /** Format: uuid */
+            runId?: string;
+            /** Format: int32 */
+            schemaVersion?: number;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            /** Format: int32 */
+            validationRevision?: number;
+            /** Format: int32 */
+            warningCount?: number;
+        };
         ProductPage: {
             canCreate: boolean;
             hasMore: boolean;
@@ -2895,7 +3493,7 @@ export interface components {
         };
         ProductResponse: {
             active: boolean;
-            allowedActions: ("READ_ORGANIZATION" | "MANAGE_ACCESS" | "CREATE_STORE" | "MANAGE_TRANSPORT_LANES" | "READ_CATALOG" | "MANAGE_CATALOG" | "MANAGE_FOOD_SAFETY_POLICY" | "RECORD_LOT_SAFETY_EVIDENCE")[];
+            allowedActions: ("READ_ORGANIZATION" | "MANAGE_ACCESS" | "CREATE_STORE" | "MANAGE_TRANSPORT_LANES" | "READ_CATALOG" | "MANAGE_CATALOG" | "MANAGE_FOOD_SAFETY_POLICY" | "RECORD_LOT_SAFETY_EVIDENCE" | "MANAGE_DATA_IMPORTS")[];
             /** Format: date-time */
             archivedAt: string | null;
             /** @enum {string} */
@@ -3110,6 +3708,14 @@ export interface components {
             supplierName?: string;
             supplierReference?: string;
         };
+        RegisterSourceRequest: {
+            displayName: string;
+            /** @enum {string} */
+            kind: "POS" | "ERP" | "SPREADSHEET" | "MANUAL_EXPORT" | "OTHER";
+            sourceKey: string;
+            /** Format: uuid */
+            storeId?: string;
+        };
         RegistrationResponse: {
             message: string;
         };
@@ -3186,6 +3792,130 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        RunPage: {
+            hasMore?: boolean;
+            items?: components["schemas"]["RunSummary"][];
+        };
+        RunSummary: {
+            /** Format: int32 */
+            blockingCount?: number;
+            /** Format: date-time */
+            createdAt?: string;
+            /** @enum {string} */
+            dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+            fileName?: string;
+            /** Format: uuid */
+            runId?: string;
+            /** Format: uuid */
+            sourceId?: string;
+            sourceName?: string;
+            /** Format: int32 */
+            sourceRecordCount?: number;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            /** Format: uuid */
+            storeId?: string;
+            storeName?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+            /** Format: int32 */
+            warningCount?: number;
+        };
+        RunView: {
+            /** Format: int32 */
+            blockingCount?: number;
+            /** Format: date-time */
+            createdAt?: string;
+            /** @enum {string} */
+            dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+            delimiter?: string;
+            failureCode?: string;
+            fileName?: string;
+            fileRetained?: boolean;
+            /** Format: int32 */
+            fileSize?: number;
+            hasMore?: boolean;
+            headers?: string[];
+            /** Format: int32 */
+            mappingRevision?: number;
+            /** Format: int32 */
+            nextAfterRecordNumber?: number;
+            previewConfirmed?: boolean;
+            previewSha256?: string;
+            /** Format: uuid */
+            reconciliationRunId?: string;
+            /** @enum {string} */
+            retryStatus?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            rows?: components["schemas"]["StagedRowResponse"][];
+            /** Format: uuid */
+            runId?: string;
+            /** Format: uuid */
+            sourceId?: string;
+            /** Format: int32 */
+            sourceRecordCount?: number;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            /** Format: uuid */
+            storeId?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int32 */
+            validationRevision?: number;
+            /** Format: int64 */
+            version?: number;
+            /** Format: int32 */
+            warningCount?: number;
+        };
+        SalesHistoryObservation: {
+            /** Format: date */
+            businessDate?: string;
+            /** Format: uuid */
+            correctedByUserId?: string;
+            correctionReason?: string;
+            /** Format: uuid */
+            id?: string;
+            inStockFlag?: boolean;
+            /** @enum {string} */
+            kind?: "DAILY_SALES" | "AVAILABILITY";
+            /** Format: date-time */
+            knownAt?: string;
+            /** Format: uuid */
+            organizationId?: string;
+            /** Format: uuid */
+            productId?: string;
+            /** @enum {string} */
+            quality?: "SOURCE_REPORTED" | "CORRECTED";
+            /** Format: int32 */
+            revision?: number;
+            /** Format: int64 */
+            soldQuantity?: number;
+            /** Format: uuid */
+            sourceFileId?: string;
+            /** Format: uuid */
+            sourceId?: string;
+            /** Format: uuid */
+            sourceIdentityId?: string;
+            /** Format: int32 */
+            sourceMappingRevision?: number;
+            sourceNormalizedSha256?: string;
+            /** Format: int32 */
+            sourceProvenanceRevision?: number;
+            sourceRawSha256?: string;
+            /** Format: int32 */
+            sourceRecordNumber?: number;
+            sourceReference?: string;
+            /** Format: uuid */
+            sourceRunId?: string;
+            /** Format: int32 */
+            sourceSchemaVersion?: number;
+            /** Format: uuid */
+            storeId?: string;
+            storeTimezone?: string;
+            /** Format: int32 */
+            supersedesRevision?: number;
+        };
         ScheduledRevisionCancellationResolutionRequest: {
             /** Format: int64 */
             laneVersion: number;
@@ -3228,6 +3958,10 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        SourcePage: {
+            hasMore?: boolean;
+            items?: components["schemas"]["DataImportSource"][];
+        };
         SourceTracePage: {
             /** @enum {string} */
             coverage: "RECORDED_EVIDENCE_ONLY";
@@ -3237,6 +3971,14 @@ export interface components {
             lotId: string;
             /** @enum {string} */
             visibilityScope: "ALL_ORGANIZATION_SOURCES" | "ASSIGNED_STORE_SOURCES";
+        };
+        StagedRowResponse: {
+            /** Format: int32 */
+            recordNumber?: number;
+            values?: {
+                [key: string]: string;
+            };
+            valuesSha256?: string;
         };
         StockCommandRequest: {
             evidenceReference: string;
@@ -3329,7 +4071,7 @@ export interface components {
             items: components["schemas"]["StoreResponse"][];
         };
         StorePermissionResponse: {
-            actions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY")[];
+            actions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY" | "PREPARE_DATA_IMPORT" | "APPROVE_CUTOVER")[];
             /** @enum {string} */
             role: "STORE_MANAGER" | "INVENTORY_OPERATOR" | "READ_ONLY_ANALYST";
             /** Format: uuid */
@@ -3338,7 +4080,7 @@ export interface components {
         StoreResponse: {
             active: boolean;
             addressLine1: string | null;
-            allowedActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY")[];
+            allowedActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY" | "PREPARE_DATA_IMPORT" | "APPROVE_CUTOVER")[];
             city: string | null;
             code: string;
             countryCode: string | null;
@@ -3346,13 +4088,41 @@ export interface components {
             createdAt: string;
             /** Format: uuid */
             id: string;
+            /** @description True only when this store was explicitly created through import onboarding */
+            importOnboarding: boolean;
             name: string;
+            /** @description True until an imported store has at least one active physical storage location; this is configuration progress, not an availability claim */
+            physicalConfigurationRequired: boolean;
             postalCode: string | null;
             /** Format: date-time */
             updatedAt: string;
             /** Format: int64 */
             version: number;
             zoneId: string;
+        };
+        TemplateFieldView: {
+            key?: string;
+            kind?: string;
+            required?: boolean;
+        };
+        TemplateView: {
+            csvHeader?: string;
+            /** @enum {string} */
+            dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+            fields?: components["schemas"]["TemplateFieldView"][];
+            headers?: string[];
+            /** Format: int32 */
+            maximumColumnCount?: number;
+            /** Format: int32 */
+            maximumFieldCodePoints?: number;
+            /** Format: int32 */
+            maximumRecordCount?: number;
+            /** Format: int32 */
+            maximumUploadBytes?: number;
+            optionalFields?: string[];
+            requiredFields?: string[];
+            /** Format: int32 */
+            schemaVersion?: number;
         };
         TransferActiveReturn: {
             /** Format: uuid */
@@ -3394,9 +4164,9 @@ export interface components {
         TransferCapabilitiesResponse: {
             canConfirmPhysicalReturn: boolean;
             canReceivePhysicalSettlement: boolean;
-            destinationActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY")[];
+            destinationActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY" | "PREPARE_DATA_IMPORT" | "APPROVE_CUTOVER")[];
             historicalSettlementActions: ("REQUEST_RETURN" | "CONFIRM_LOSS" | "OPEN_DISCREPANCY" | "CLOSE")[];
-            sourceActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY")[];
+            sourceActions: ("READ_STORE" | "EDIT_STORE" | "ARCHIVE_STORE" | "MANAGE_STORAGE_ZONES" | "REGISTER_SOURCE_EVIDENCE" | "MANAGE_STORAGE_LOCATIONS" | "REGISTER_STORE_LOT" | "READ_INVENTORY" | "RECEIVE_STOCK" | "RESERVE_STOCK" | "RELEASE_RESERVATION" | "ADJUST_STOCK" | "WRITE_OFF_STOCK" | "QUARANTINE_STOCK" | "RECORD_SALE" | "READ_TRANSFERS" | "REQUEST_TRANSFER" | "APPROVE_TRANSFER" | "PICK_TRANSFER" | "DISPATCH_TRANSFER" | "CANCEL_TRANSFER" | "REQUEST_TRANSFER_RETURN" | "MANAGE_TRANSFER_DISCREPANCIES" | "MANAGE_INVENTORY_ALLOCATIONS" | "RECONCILE_INVENTORY" | "REMEDIATE_INVENTORY" | "PREPARE_DATA_IMPORT" | "APPROVE_CUTOVER")[];
         };
         TransferCommandIntentInspection: {
             committedOutcome?: components["schemas"]["CommandResponse"] | null;
@@ -3847,12 +4617,31 @@ export interface components {
             version: number;
             zoneId: string;
         };
+        UploadResponse: {
+            idempotentReplay?: boolean;
+            run?: components["schemas"]["RunView"];
+        };
         UserResponse: {
             /** Format: date-time */
             createdAt: string;
             email: string;
             /** Format: uuid */
             id: string;
+        };
+        ValidationResult: {
+            /** Format: int32 */
+            blockingCount?: number;
+            canCreatePreview?: boolean;
+            /** Format: uuid */
+            runId?: string;
+            /** @enum {string} */
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            /** Format: int32 */
+            validatedRecordCount?: number;
+            /** Format: int32 */
+            validationRevision?: number;
+            /** Format: int32 */
+            warningCount?: number;
         };
         VersionedReason: {
             reason: string;
@@ -5061,6 +5850,1924 @@ export interface operations {
             };
             /** @description Service unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    listDataImportRuns: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+                status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+                sourceId?: string;
+                storeId?: string;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPage"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    getDataImportRun: {
+        parameters: {
+            query?: {
+                afterRecordNumber?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    abortDataImportRun: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AbortView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    activateDataImportRun: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Previously activated result returned without duplicate effects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationResult"];
+                };
+            };
+            /** @description Reviewed import activated */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationResult"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    approveOpeningCutover: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CutoverApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Exact approval replay or cutover is ready for activation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CutoverApprovalView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    getDataImportEventDelivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataImportEventDelivery"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    requestDataImportEventRedrive: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DataImportEventRedriveRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataImportEventRedriveResult"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    listDataImportIssues: {
+        parameters: {
+            query: {
+                validationRevision: number;
+                afterIssueId?: string;
+                limit?: number;
+                code?: string;
+                severity?: string;
+                recordNumber?: number;
+                fieldKey?: string;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuePage"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    exportDataImportIssueReport: {
+        parameters: {
+            query: {
+                validationRevision: number;
+                afterIssueId?: string;
+                limit?: number;
+                code?: string;
+                severity?: string;
+                recordNumber?: number;
+                fieldKey?: string;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    getDataImportMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    saveDataImportMapping: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MappingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    getDataImportPreview: {
+        parameters: {
+            query: {
+                mappingRevision: number;
+                validationRevision: number;
+                afterRecordNumber?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewPage"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    createDataImportPreview: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    confirmDataImportPreview: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmationView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    validateDataImportRun: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    listDataImportSources: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourcePage"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    registerDataImportSource: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataImportSource"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    getDataImportTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organizationId: string;
+                dataset: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateView"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    uploadImportCsv: {
+        parameters: {
+            query: {
+                sourceId: string;
+                dataset: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+                storeId?: string;
+                filename: string;
+                delimiter: "COMMA" | "SEMICOLON";
+            };
+            header: {
+                "Idempotency-Key": string;
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/csv": string;
+            };
+        };
+        responses: {
+            /** @description Unchanged idempotent upload replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadResponse"];
+                };
+            };
+            /** @description File and all parsed rows committed atomically */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadResponse"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9188,7 +11895,7 @@ export interface operations {
             path: {
                 organizationId: string;
                 storeId: string;
-                operation: "RECEIVE" | "RESERVE" | "RELEASE" | "ADJUST" | "WRITE_OFF" | "QUARANTINE" | "HOLD" | "RELEASE_HOLD" | "SALE" | "VERIFY_ZERO" | "RECONCILE" | "REMEDIATE" | "TRANSFER_RESERVE" | "TRANSFER_RELEASE" | "TRANSFER_OUT" | "TRANSFER_IN" | "TRANSFER_RETURN";
+                operation: "RECEIVE" | "RESERVE" | "RELEASE" | "ADJUST" | "WRITE_OFF" | "QUARANTINE" | "HOLD" | "RELEASE_HOLD" | "SALE" | "OPENING_BALANCE" | "VERIFY_ZERO" | "RECONCILE" | "REMEDIATE" | "TRANSFER_RESERVE" | "TRANSFER_RELEASE" | "TRANSFER_OUT" | "TRANSFER_IN" | "TRANSFER_RETURN";
                 requestId: string;
             };
             cookie?: never;
@@ -11260,6 +13967,69 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    querySalesHistory: {
+        parameters: {
+            query: {
+                fromDate: string;
+                toDate: string;
+                asKnownAt?: string;
+                afterDate?: string;
+                afterId?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                organizationId: string;
+                storeId: string;
+                kind: "DAILY_SALES" | "AVAILABILITY";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationPage"];
+                };
+            };
+        };
+    };
+    correctSalesHistoryObservation: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF value from the CSRF endpoint */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                organizationId: string;
+                storeId: string;
+                kind: "DAILY_SALES" | "AVAILABILITY";
+                observationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionResponse"];
                 };
             };
         };

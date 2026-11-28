@@ -73,6 +73,50 @@ public class InventoryRepository {
                 .param("key","inventory-store:"+org+":"+store).query((row,index)->true).single();
     }
 
+    /** Locks the parent identity after the exclusive store advisory lock and before opening checks. */
+    public void lockOpeningStore(UUID org,UUID store) {
+        requireWriteTransaction();
+        jdbc.sql("SELECT id FROM stockrescue.store WHERE org_id=:org AND id=:store AND active AND import_onboarding FOR UPDATE")
+                .param("org",org).param("store",store).query(UUID.class).optional()
+                .orElseThrow(OrganizationUnavailableException::new);
+    }
+
+    /** Final database-backed eligibility check; all store inventory writers use the opposing shared lock. */
+    public boolean openingStoreEligible(UUID actor,UUID org,UUID store,UUID run,UUID manifest,UUID approval,
+            byte[] previewDigest,byte[] scopeDigest,String timezone) {
+        requireWriteTransaction();
+        return jdbc.sql("""
+                SELECT s.zone_id=:timezone
+                  AND EXISTS (SELECT 1 FROM stockrescue.data_import_run r
+                    WHERE r.org_id=:org AND r.id=:run AND r.store_id=:store AND r.dataset_type='OPENING_STOCK'
+                      AND r.status='COMMITTING' AND r.preview_digest=:preview)
+                  AND EXISTS (SELECT 1 FROM stockrescue.data_import_manifest m
+                    JOIN stockrescue.data_import_cutover_approval a ON a.org_id=m.org_id AND a.run_id=m.run_id
+                      AND a.manifest_id=m.id AND a.preview_digest=m.preview_digest AND a.scope_digest=m.scope_digest
+                    WHERE m.org_id=:org AND m.run_id=:run AND m.store_id=:store AND m.id=:manifest
+                      AND m.preview_digest=:preview AND m.scope_digest=:scope AND m.store_timezone=:timezone
+                      AND m.complete_physical_scope AND a.id=:approval AND a.approved_by_user_id=:actor AND a.confirmed)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.stock_position p WHERE p.org_id=:org AND p.store_id=:store)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.stock_movement m WHERE m.org_id=:org AND m.store_id=:store)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_command_receipt c WHERE c.org_id=:org AND c.store_id=:store)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.transfer_order t WHERE t.org_id=:org
+                    AND (t.source_store_id=:store OR t.destination_store_id=:store))
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_command_intent i
+                    WHERE i.org_id=:org AND i.store_id=:store AND i.state='PENDING')
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.transfer_command_intent i
+                    JOIN stockrescue.transfer_order t ON t.org_id=i.org_id AND t.id=i.transfer_id
+                    WHERE i.org_id=:org AND i.state IN ('PREPARED','SUBMITTED')
+                      AND (t.source_store_id=:store OR t.destination_store_id=:store))
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.data_import_cutover_activation c
+                    WHERE c.org_id=:org AND c.store_id=:store)
+                FROM stockrescue.store s WHERE s.org_id=:org AND s.id=:store AND s.active AND s.import_onboarding
+                """)
+                .param("actor",actor).param("org",org).param("store",store).param("run",run)
+                .param("manifest",manifest).param("approval",approval)
+                .param("preview",previewDigest).param("scope",scopeDigest).param("timezone",timezone)
+                .query(Boolean.class).optional().orElse(false);
+    }
+
     public void lockReceiptDocument(UUID org,String supplier,String type,String document) {
         requireWriteTransaction();
         String key="inventory-receipt-document:"+org+":"+supplier.length()+":"+supplier+":"+type.length()+":"+type+":"+document.length()+":"+document;

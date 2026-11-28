@@ -30,16 +30,23 @@ public class AuditWriter {
 
     public void securityChange(UUID actor, UUID organization, String resourceType, UUID resource, String action,
             Map<String, ?> changes, String reason) {
+        securityChangeWithId(actor, organization, resourceType, resource, action, changes, reason);
+    }
+
+    public UUID securityChangeWithId(UUID actor, UUID organization, String resourceType, UUID resource, String action,
+            Map<String, ?> changes, String reason) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Audit must participate in the command transaction");
         }
+        UUID id = UUID.randomUUID();
         jdbc.sql("""
                 INSERT INTO stockrescue.audit_entry(id,actor_user_id,org_id,resource_type,resource_id,action,changes,reason,correlation_id)
                 VALUES (:id,:actor,:org,:type,:resource,:action,CAST(:changes AS jsonb),:reason,:correlation)
                 """)
-                .param("id", UUID.randomUUID()).param("actor", actor).param("action", action)
+                .param("id", id).param("actor", actor).param("action", action)
                 .param("org", organization, java.sql.Types.OTHER).param("type", resourceType).param("resource", resource)
                 .param("changes", json.writeValueAsString(changes)).param("reason", reason, java.sql.Types.VARCHAR)
                 .param("correlation", MDC.get("correlationId")).update();
+        return id;
     }
 }

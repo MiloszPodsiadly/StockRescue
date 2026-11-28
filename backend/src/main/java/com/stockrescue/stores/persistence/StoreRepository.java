@@ -31,13 +31,32 @@ public class StoreRepository {
                 ON CONFLICT (org_id,code_normalized) DO NOTHING RETURNING *
                 """).param("id", UUID.randomUUID()).param("org", org), data).query((row, index) -> store(row)).optional();
     }
+    public Optional<Store> createImportOnboarding(UUID org, StoreData data) {
+        return fields(jdbc.sql("""
+                INSERT INTO stockrescue.store(id,org_id,code,name,address_line1,city,postal_code,country_code,zone_id,import_onboarding)
+                VALUES (:id,:org,:code,:name,:address,:city,:postal,:country,:zone,TRUE)
+                ON CONFLICT (org_id,code_normalized) DO NOTHING RETURNING *
+                """).param("id", UUID.randomUUID()).param("org", org), data).query((row, index) -> store(row)).optional();
+    }
+    public Optional<Store> findByCodeForUpdate(UUID org, String code) {
+        return jdbc.sql("SELECT * FROM stockrescue.store WHERE org_id=:org AND code_normalized=upper(:code) FOR UPDATE")
+                .param("org", org).param("code", code).query((row, index) -> store(row)).optional();
+    }
     public Optional<Store> detail(UUID org, UUID id) {
-        return jdbc.sql("SELECT * FROM stockrescue.store WHERE org_id=:org AND id=:id").param("org", org).param("id", id)
+        return jdbc.sql("""
+                SELECT s.*,(s.import_onboarding AND NOT EXISTS (
+                    SELECT 1 FROM stockrescue.storage_location l WHERE l.org_id=s.org_id AND l.store_id=s.id AND l.active
+                )) AS physical_configuration_required
+                FROM stockrescue.store s WHERE s.org_id=:org AND s.id=:id
+                """).param("org", org).param("id", id)
                 .query((row, index) -> store(row)).optional();
     }
     public List<Store> list(UUID org, UUID membership, boolean all, String state, String search, int offset, int limit) {
         return jdbc.sql("""
-                SELECT s.* FROM stockrescue.store s WHERE s.org_id=:org
+                SELECT s.*,(s.import_onboarding AND NOT EXISTS (
+                    SELECT 1 FROM stockrescue.storage_location l WHERE l.org_id=s.org_id AND l.store_id=s.id AND l.active
+                )) AS physical_configuration_required
+                FROM stockrescue.store s WHERE s.org_id=:org
                   AND (:all OR (s.active AND EXISTS (SELECT 1 FROM stockrescue.store_grant g
                     WHERE g.org_id=s.org_id AND g.store_id=s.id AND g.membership_id=:member AND g.state='ACTIVE')))
                   AND (:state='ALL' OR (:state='ACTIVE' AND s.active) OR (:state='ARCHIVED' AND NOT s.active))
@@ -65,9 +84,14 @@ public class StoreRepository {
                 .param("country", data.countryCode(), java.sql.Types.VARCHAR).param("zone", data.zoneId());
     }
     private Store store(ResultSet row) throws SQLException {
+        boolean importOnboarding = row.getBoolean("import_onboarding");
+        boolean configurationRequired;
+        try { configurationRequired = row.getBoolean("physical_configuration_required"); }
+        catch (SQLException missingProjection) { configurationRequired = importOnboarding; }
         return new Store(row.getObject("id", UUID.class), new StoreData(row.getString("code"), row.getString("name"), row.getString("address_line1"),
                 row.getString("city"), row.getString("postal_code"), row.getString("country_code"), row.getString("zone_id")),
-                row.getBoolean("active"), row.getLong("version"), row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant());
+                row.getBoolean("active"), row.getLong("version"), row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant(),
+                importOnboarding, configurationRequired);
     }
     public record CreationRequest(UUID storeId, byte[] digest) { }
 }

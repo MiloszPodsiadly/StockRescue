@@ -4,6 +4,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import com.stockrescue.inventory.domain.InventoryWriteConflict;
 import com.stockrescue.inventory.domain.StockBuckets;
@@ -57,7 +60,40 @@ class InventoryPersistenceTest {
         flyway.validate();
         MigrationAssertions.assertCurrent(flyway);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(jdbc.sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='stockrescue'").query(Integer.class).single()).isEqualTo(66);
+        assertThat(jdbc.sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='stockrescue'").query(Integer.class).single()).isEqualTo(90);
+    }
+
+    @Test void openingStoreLockSerializesOrdinaryInventoryWriters() throws Exception {
+        var f=transactions.execute(status->fixture());
+        var cutoverHasLock=new CountDownLatch(1);
+        var allowCutoverToFinish=new CountDownLatch(1);
+        var writerStarted=new CountDownLatch(1);
+        var writerHasLock=new CountDownLatch(1);
+        try(var workers=Executors.newFixedThreadPool(2)) {
+            var cutover=workers.submit(()->transactions.executeWithoutResult(status->{
+                repository.lockStoreForReconciliation(f.org,f.store);
+                cutoverHasLock.countDown();
+                awaitLockSignal(allowCutoverToFinish);
+            }));
+            assertThat(cutoverHasLock.await(10,TimeUnit.SECONDS)).isTrue();
+            var writer=workers.submit(()->transactions.executeWithoutResult(status->{
+                writerStarted.countDown();
+                repository.lockStoreForWrite(f.org,f.store);
+                writerHasLock.countDown();
+            }));
+            assertThat(writerStarted.await(10,TimeUnit.SECONDS)).isTrue();
+            await().atMost(5,TimeUnit.SECONDS).untilAsserted(()->assertThat(jdbc.sql("""
+                    SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+                      AND wait_event_type='Lock' AND pid<>pg_backend_pid()
+                    """).query(Integer.class).single()).isPositive());
+            assertThat(writerHasLock.getCount()).isEqualTo(1);
+            allowCutoverToFinish.countDown();
+            assertThat(writerHasLock.await(10,TimeUnit.SECONDS)).isTrue();
+            cutover.get(10,TimeUnit.SECONDS);
+            writer.get(10,TimeUnit.SECONDS);
+        } finally {
+            allowCutoverToFinish.countDown();
+        }
     }
 
     @Test void consolidatedBaselinePreservesInventoryDataAndHistoryAfterRestart() throws Exception {
@@ -539,6 +575,14 @@ class InventoryPersistenceTest {
         var savepoint=connection().setSavepoint();
         try { assertThatThrownBy(work::run).isInstanceOf(type); }
         finally { connection().rollback(savepoint); connection().releaseSavepoint(savepoint); }
+    }
+    private static void awaitLockSignal(CountDownLatch signal) {
+        try {
+            if(!signal.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("Store lock test was not released");
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Store lock test was interrupted",interrupted);
+        }
     }
     private record Fixture(UUID user,UUID org,UUID otherOrg,UUID member,UUID store,UUID otherStore,UUID zone,UUID location,UUID product,UUID lot,UUID position) {}
     private record Posting(UUID movement,StockPosition position,CommandReceipt command) {}

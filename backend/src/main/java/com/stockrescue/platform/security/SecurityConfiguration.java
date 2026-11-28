@@ -97,8 +97,23 @@ public class SecurityConfiguration {
                             .requestMatchers(HttpMethod.DELETE, "/api/v1/organizations/*/members/*", "/api/v1/organizations/*/members/*/store-grants/*",
                                     "/api/v1/organizations/*/invitations/*").authenticated()
                             .requestMatchers(HttpMethod.GET, "/api/v1/organizations/*/stores", "/api/v1/organizations/*/stores/*").authenticated()
+                            .requestMatchers(HttpMethod.GET, "/api/v1/organizations/*/stores/*/sales-history/*").authenticated()
+                            .requestMatchers(HttpMethod.POST, "/api/v1/organizations/*/stores/*/sales-history/*/*/corrections").authenticated()
                             .requestMatchers(HttpMethod.POST, "/api/v1/organizations/*/stores", "/api/v1/organizations/*/stores/*/archive").authenticated()
                             .requestMatchers(HttpMethod.PATCH, "/api/v1/organizations/*/stores/*").authenticated()
+                            .requestMatchers(HttpMethod.GET, "/api/v1/organizations/*/data-imports/sources",
+                                    "/api/v1/organizations/*/data-imports/templates/*",
+                                    "/api/v1/organizations/*/data-imports/runs/**").authenticated()
+                            .requestMatchers(HttpMethod.POST, "/api/v1/organizations/*/data-imports/sources",
+                                    "/api/v1/organizations/*/data-imports/uploads",
+                                    "/api/v1/organizations/*/data-imports/runs/*/mapping",
+                                    "/api/v1/organizations/*/data-imports/runs/*/validation",
+                                    "/api/v1/organizations/*/data-imports/runs/*/preview",
+                                    "/api/v1/organizations/*/data-imports/runs/*/preview/confirm",
+                                    "/api/v1/organizations/*/data-imports/runs/*/cutover-approval",
+                                    "/api/v1/organizations/*/data-imports/runs/*/abort",
+                                    "/api/v1/organizations/*/data-imports/runs/*/event-delivery/redrives",
+                                    "/api/v1/organizations/*/data-imports/runs/*/activate").authenticated()
                             .requestMatchers(HttpMethod.GET, "/api/v1/organizations/*/stores/*/storage-locations", "/api/v1/organizations/*/stores/*/storage-locations/*").authenticated()
                             .requestMatchers(HttpMethod.POST, "/api/v1/organizations/*/stores/*/storage-locations",
                                     "/api/v1/organizations/*/stores/*/storage-locations/*/rename", "/api/v1/organizations/*/stores/*/storage-locations/*/archive").authenticated()

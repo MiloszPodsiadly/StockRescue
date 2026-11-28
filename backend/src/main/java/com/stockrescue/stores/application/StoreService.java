@@ -53,6 +53,34 @@ public class StoreService {
         return new Creation(view(actor, org, created), true);
     }
 
+    /** Creates only explicitly designated import stores; manual store creation keeps its existing defaults. */
+    @Transactional
+    public Creation createImportOnboarding(UUID actor, UUID org, UUID request, StoreData data) {
+        access.requireAdmin(actor, org, true);
+        if (request == null || data == null) throw new StoreFailure(StoreFailure.Kind.INVALID_INPUT);
+        var digest = data.fingerprint();
+        var previous = stores.creation(actor, org, request);
+        if (previous.isPresent()) {
+            var recorded = previous.orElseThrow();
+            if (!MessageDigest.isEqual(recorded.digest(), digest)) conflict();
+            var existing = existing(org, recorded.storeId());
+            if (!existing.importOnboarding()) conflict();
+            return new Creation(view(actor, org, existing), false);
+        }
+        var current = stores.findByCodeForUpdate(org, data.code());
+        if (current.isPresent()) {
+            var existing = current.orElseThrow();
+            if (!existing.active() || !existing.data().equals(data)) conflict();
+            return new Creation(view(actor, org, existing(org, existing.id())), false);
+        }
+        var created = stores.createImportOnboarding(org, data)
+                .orElseThrow(() -> new StoreFailure(StoreFailure.Kind.CONFLICT));
+        stores.remember(actor, org, request, created.id(), digest);
+        audit.securityChange(actor, org, "store", created.id(), "STORE_CREATED",
+                Map.of("outcome", "SUCCEEDED", "after", created, "importOnboarding", true), "Store created for import onboarding");
+        return new Creation(view(actor, org, created), true);
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page list(UUID actor, UUID org, State state, String search, int offset, int limit) {
         if (state == null || search == null || search.length() > 100 || offset < 0 || offset > 10000 || limit < 1 || limit > 100) throw new StoreFailure(StoreFailure.Kind.INVALID_INPUT);
@@ -73,13 +101,14 @@ public class StoreService {
     @Transactional
     public View update(UUID actor, UUID org, UUID id, String name, String address, String city, String postal, String country, String zone, long version, String reason) {
         access.requireStoreIncludingArchived(actor, org, id, StoreAction.EDIT_STORE, true);
+        inventory.lockStoreForWrite(org, id);
         var before = existing(org, id);
         editable(before, version, reason);
         var data = new StoreData(before.data().code(), name, address, city, postal, country, zone);
         if (data.equals(before.data())) return view(actor, org, before);
         var after = stores.update(org, id, version, data).orElseThrow(() -> new StoreFailure(StoreFailure.Kind.CONFLICT));
         audit.securityChange(actor, org, "store", id, "STORE_UPDATED", Map.of("outcome", "SUCCEEDED", "before", before, "after", after), reason);
-        return view(actor, org, after);
+        return view(actor, org, existing(org, id));
     }
 
     @Transactional
@@ -91,7 +120,7 @@ public class StoreService {
         if (archiveGuard.hasOpenTransfer(org, id)) conflict();
         var after = stores.archive(org, id, version).orElseThrow(() -> new StoreFailure(StoreFailure.Kind.CONFLICT));
         audit.securityChange(actor, org, "store", id, "STORE_ARCHIVED", Map.of("outcome", "SUCCEEDED", "before", before, "after", after), reason);
-        return view(actor, org, after);
+        return view(actor, org, existing(org, id));
     }
 
     private void editable(Store store, long version, String reason) {

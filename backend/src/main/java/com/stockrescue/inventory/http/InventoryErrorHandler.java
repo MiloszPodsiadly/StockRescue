@@ -5,6 +5,7 @@ import com.stockrescue.inventory.domain.InventoryFailure;
 import com.stockrescue.platform.http.ApiProblem;
 import com.stockrescue.platform.http.ApiProblems;
 import com.stockrescue.platform.http.ProblemCode;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
@@ -36,6 +37,11 @@ public class InventoryErrorHandler {
             case POSITION_FROZEN->response(HttpStatus.CONFLICT,ProblemCode.INVENTORY_FROZEN,"This stock position requires reconciliation and authorized remediation.");
             case NOT_INITIALIZED->response(HttpStatus.CONFLICT,ProblemCode.INVENTORY_NOT_INITIALIZED,"Physical stock has not been initialized for this position.");
         };
+    }
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiProblem> persistenceConflict() {
+        return response(HttpStatus.CONFLICT,ProblemCode.INVENTORY_CONFLICT,
+                "Inventory state changed or does not permit this operation. Reload and review.");
     }
     private ResponseEntity<ApiProblem> response(HttpStatus status,ProblemCode code,String detail) {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problems.create(status,code,detail));

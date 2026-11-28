@@ -47,6 +47,48 @@ class OpenApiContractTest extends InfrastructureTestBase {
         var schemaRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v3/api-docs")).GET().build();
         var document=json.readTree(HttpClient.newHttpClient().send(schemaRequest,HttpResponse.BodyHandlers.ofString()).body());
         var schemas=document.path("components").path("schemas");
+        var dataImports = "/api/v1/organizations/{organizationId}/data-imports";
+        assertThat(document.path("paths").path(dataImports + "/sources").path("post").path("operationId").asString())
+                .isEqualTo("registerDataImportSource");
+        assertThat(document.path("paths").path(dataImports + "/sources").path("get").path("operationId").asString())
+                .isEqualTo("listDataImportSources");
+        var upload = document.path("paths").path(dataImports + "/uploads").path("post");
+        assertThat(upload.path("operationId").asString()).isEqualTo("uploadImportCsv");
+        assertThat(upload.path("requestBody").path("content").has("text/csv")).isTrue();
+        assertThat(upload.path("requestBody").path("content").path("text/csv").path("schema").path("format").asString())
+                .isEqualTo("binary");
+        assertThat(upload.path("parameters")).anyMatch(parameter -> parameter.path("name").asString().equals("Idempotency-Key"));
+        for (var status : java.util.List.of("200", "201", "401", "403", "404", "409", "413", "422", "429"))
+            assertThat(upload.path("responses").has(status)).as("CSV upload response %s is documented", status).isTrue();
+        assertThat(upload.path("security").get(0).has("session")).isTrue();
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}").path("get").path("operationId").asString())
+                .isEqualTo("getDataImportRun");
+        assertThat(document.path("paths").path(dataImports + "/templates/{dataset}").path("get").path("operationId").asString())
+                .isEqualTo("getDataImportTemplate");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/mapping").path("post").path("operationId").asString())
+                .isEqualTo("saveDataImportMapping");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/validation").path("post").path("operationId").asString())
+                .isEqualTo("validateDataImportRun");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/issues").path("get").path("operationId").asString())
+                .isEqualTo("listDataImportIssues");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/issues.csv").path("get").path("operationId").asString())
+                .isEqualTo("exportDataImportIssueReport");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/preview").path("post").path("operationId").asString())
+                .isEqualTo("createDataImportPreview");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/preview").path("get").path("operationId").asString())
+                .isEqualTo("getDataImportPreview");
+        assertThat(document.path("paths").path(dataImports + "/runs/{runId}/preview/confirm").path("post").path("operationId").asString())
+                .isEqualTo("confirmDataImportPreview");
+        var cutoverApproval = document.path("paths").path(dataImports + "/runs/{runId}/cutover-approval").path("post");
+        assertThat(cutoverApproval.path("operationId").asString()).isEqualTo("approveOpeningCutover");
+        assertThat(schemas.path("CutoverApprovalRequest").path("properties").has("previewSha256")).isTrue();
+        assertThat(schemas.path("CutoverApprovalRequest").path("properties").has("confirmed")).isTrue();
+        assertThat(schemas.path("CutoverApprovalView").path("properties").has("approvalId")).isTrue();
+        assertThat(schemas.path("OpeningCountEvidence").path("properties").has("completePhysicalScope")).isTrue();
+        assertThat(schemas.path("MappingRequest").path("properties").has("columns")).isTrue();
+        assertThat(schemas.path("ValidationResult").path("properties").has("blockingCount")).isTrue();
+        assertThat(schemas.path("PreviewView").path("properties").has("previewSha256")).isTrue();
+        assertThat(schemas.path("ConfirmationView").path("properties").has("activationContractAvailable")).isFalse();
         var transferReceive=schemas.path("TransferReceiveRequest");
         assertThat(transferReceive.path("properties").has("physicallyReceivedAt")).isTrue();
         assertThat(transferReceive.path("required")).noneMatch(value->value.asString().equals("physicallyReceivedAt"));

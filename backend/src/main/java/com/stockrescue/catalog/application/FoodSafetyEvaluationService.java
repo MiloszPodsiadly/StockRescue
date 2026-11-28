@@ -32,6 +32,12 @@ public class FoodSafetyEvaluationService {
         this.access=access;this.lots=lots;this.products=products;this.stores=stores;this.zones=zones;this.locations=locations;
         this.policies=policies;this.classificationConfirmations=classificationConfirmations;this.clock=clock;
     }
+    /** Serializes opening against policy revisions while the caller holds the canonical product context lock. */
+    @Transactional
+    public void lockOpeningPolicyScope(UUID org,UUID productId) {
+        var product=products.detail(org,productId,false).orElseThrow(OrganizationUnavailableException::new);
+        policies.lockScope(org,product.data().category(),product.data().temperatureClass());
+    }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public FoodSafetyEvaluation evaluate(UUID actor,UUID org,UUID lotId,UUID storeId,UUID zoneId,UUID locationId,Operation operation) {
         access.requireOrganizationAction(actor,org,OrganizationAction.READ_CATALOG,false);

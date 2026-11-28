@@ -1,14 +1,15 @@
 import type { ReactNode } from 'react'
-import { Building2, History, Leaf, Settings, Store, Truck, Users, Package } from 'lucide-react'
+import { Building2, FileUp, History, Leaf, Settings, Store, Truck, Users, Package } from 'lucide-react'
 import { useRouterState } from '@tanstack/react-router'
 import { Button } from './ui/button'
 import { AppLink } from './app-link'
 
-export function WorkspaceFrame({ children, organizationId, administrator = false, sidebar, onSignOut, signingOut = false }: { children: ReactNode, organizationId?: string, administrator?: boolean, sidebar?: ReactNode, onSignOut?: () => void, signingOut?: boolean }) {
+export function WorkspaceFrame({ children, organizationId, administrator = false, dataImports = false, sidebar, onSignOut, signingOut = false }: { children: ReactNode, organizationId?: string, administrator?: boolean, dataImports?: boolean, sidebar?: ReactNode, onSignOut?: () => void, signingOut?: boolean }) {
   const pathname = useRouterState({ select: state => state.location.pathname })
   const base = organizationId ? `/organizations/${organizationId}` : ''
   const links = organizationId ? [
     { href: `${base}/catalog`, text: 'Catalog', icon: Package },
+    ...(dataImports ? [{ href: `${base}/data-imports`, text: 'Data imports', icon: FileUp }] : []),
     { href: `${base}/stores`, text: 'Stores', icon: Store },
     { href: `${base}/transfers`, text: 'Stock transfers', icon: Truck },
     ...(administrator ? [{ href: `${base}/transfers/historical`, text: 'Historical transfers', icon: History }, { href: `${base}/transport-lanes`, text: 'Transport lanes', icon: Truck }, { href: `${base}/members`, text: 'Members and access', icon: Users }] : []),

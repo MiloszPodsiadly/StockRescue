@@ -76,6 +76,18 @@ public class LotRepository {
                 .param("markingReference",provenance==null?null:provenance.reference(),java.sql.Types.VARCHAR)
                 .query((row,index) -> lot(row)).optional();
     }
+    public void lockImportIdentity(UUID org, UUID product, String lotCode) {
+        jdbc.sql("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key,0))) AS locked")
+                .param("key", org + ":import-lot:" + product + ":" + lotCode).query(Integer.class).single();
+    }
+    public List<ManufacturerLot> findByProductAndCodeForUpdate(UUID org, UUID product, String lotCode) {
+        return jdbc.sql("""
+                SELECT * FROM stockrescue.manufacturer_lot
+                WHERE org_id=:org AND product_id=:product AND lot_code=:lotCode
+                ORDER BY id LIMIT 2 FOR UPDATE
+                """).param("org", org).param("product", product).param("lotCode", lotCode)
+                .query((row,index) -> lot(row)).list();
+    }
     public Optional<ManufacturerLot> detail(UUID org,UUID id) { return detail(org,id,false); }
     public Optional<ManufacturerLot> lockForSourceRegistration(UUID org,UUID id) { return detail(org,id,true); }
     public Optional<ManufacturerLot> lockForCorrection(UUID org,UUID id) {

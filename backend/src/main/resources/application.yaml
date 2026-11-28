@@ -59,6 +59,8 @@ server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
   forward-headers-strategy: none
+  tomcat:
+    max-swallow-size: 20MB
   servlet:
     session:
       timeout: 30m
@@ -89,6 +91,14 @@ management:
           include: kafka,intelligence,inventoryMessaging
 
 stockrescue:
+  data-import:
+    upload:
+      max-bytes: ${DATA_IMPORT_MAX_UPLOAD_BYTES:20971520}
+      max-concurrent: ${DATA_IMPORT_MAX_CONCURRENT_UPLOADS:2}
+    activation:
+      max-records: ${DATA_IMPORT_ACTIVATION_MAX_RECORDS:500}
+    retention:
+      fixed-delay: ${DATA_IMPORT_RETENTION_DELAY:24h}
   inventory:
     messaging:
       topic: ${INVENTORY_EVENTS_TOPIC:stockrescue.inventory.events.v1}

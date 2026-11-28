@@ -5,6 +5,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 
+import com.stockrescue.dataimports.application.DataImportEventProcessor;
+import com.stockrescue.dataimports.messaging.DataImportEventCodec;
+import com.stockrescue.dataimports.messaging.DataImportEventContractException;
 import com.stockrescue.inventory.application.InventoryChangeProcessor;
 import com.stockrescue.inventory.persistence.InventoryParkedEventRepository;
 import com.stockrescue.transfers.messaging.TransferEventContractException;
@@ -21,13 +24,17 @@ public class InventoryChangeListener {
     private final InventoryParkedEventRepository parked;
     private final InventoryEventCodec codec;
     private final TransferInboxProcessor transferProcessor;
+    private final DataImportEventProcessor dataImportProcessor;
+    private final DataImportEventCodec dataImportCodec;
     private final InventoryMessagingMetrics metrics;
     private final String consumer;
 
     public InventoryChangeListener(InventoryChangeProcessor processor,InventoryParkedEventRepository parked,
-            InventoryEventCodec codec,TransferInboxProcessor transferProcessor,InventoryMessagingMetrics metrics,
+            InventoryEventCodec codec,TransferInboxProcessor transferProcessor,DataImportEventProcessor dataImportProcessor,
+            DataImportEventCodec dataImportCodec,InventoryMessagingMetrics metrics,
             @Value("${stockrescue.inventory.messaging.consumer-name}") String consumer) {
         this.processor=processor;this.parked=parked;this.codec=codec;this.transferProcessor=transferProcessor;
+        this.dataImportProcessor=dataImportProcessor;this.dataImportCodec=dataImportCodec;
         this.metrics=metrics;this.consumer=consumer;
     }
 
@@ -52,6 +59,11 @@ public class InventoryChangeListener {
                         case DEFERRED -> metrics.transferDeferred();
                         case DUPLICATE -> metrics.transferDuplicate();
                     }
+                } else if(dataImportCodec.supportsEventType(eventType)) {
+                    switch(dataImportProcessor.process(record.value())) {
+                        case APPLIED -> metrics.dataImportApplied();
+                        case DUPLICATE -> metrics.dataImportDuplicate();
+                    }
                 } else {
                     parked.record(consumer,record.topic(),record.partition(),record.offset(),codec.eventIdOrNull(record.value()),
                             digest(record.value()),"UNSUPPORTED_EVENT_TYPE");
@@ -64,6 +76,10 @@ public class InventoryChangeListener {
                 metrics.consumerParked();
             } catch(TransferEventContractException invalid) {
                 parked.record(consumer,record.topic(),record.partition(),record.offset(),codec.eventIdOrNull(record.value()),
+                        digest(record.value()),invalid.code());
+                metrics.consumerParked();
+            } catch(DataImportEventContractException invalid) {
+                parked.record(consumer,record.topic(),record.partition(),record.offset(),dataImportCodec.eventIdOrNull(record.value()),
                         digest(record.value()),invalid.code());
                 metrics.consumerParked();
             }

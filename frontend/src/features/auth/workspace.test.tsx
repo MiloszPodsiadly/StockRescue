@@ -13,7 +13,7 @@ import { Workspace } from './workspace'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const account = (id: string) => ({ id, email: `${id}@example.test`, createdAt: '2026-10-30T00:00:00Z' })
-function store(name: string): Store { return { id: 'store', code: 'NORTH', name, zoneId: 'UTC', active: true, version: 0, addressLine1: null, city: null, postalCode: null, countryCode: null, allowedActions: ['READ_STORE'], createdAt: '2026-10-30T00:00:00Z', updatedAt: '2026-10-30T00:00:00Z' } }
+function store(name: string): Store { return { id: 'store', code: 'NORTH', name, zoneId: 'UTC', active: true, version: 0, addressLine1: null, city: null, postalCode: null, countryCode: null, importOnboarding: false, physicalConfigurationRequired: false, allowedActions: ['READ_STORE'], createdAt: '2026-10-30T00:00:00Z', updatedAt: '2026-10-30T00:00:00Z' } }
 beforeEach(() => { vi.spyOn(window, 'scrollTo').mockImplementation(() => {}) })
 afterEach(() => { cleanup(); clearCsrf(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
