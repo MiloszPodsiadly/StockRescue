@@ -1134,15 +1134,21 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
         deadline = time.monotonic() + seconds
         result = None
         while time.monotonic() < deadline:
-            result = subprocess.run(
-                ["docker", "exec", container, *command],
-                check=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-            )
+            arguments = ["docker", "exec", container, *command]
+            try:
+                result = subprocess.run(
+                    arguments,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=min(30, max(1, deadline - time.monotonic())),
+                )
+            except subprocess.TimeoutExpired:
+                result = subprocess.CompletedProcess(
+                    arguments, 124, "", "docker exec probe timed out"
+                )
             if result.returncode == 0:
                 return result.stdout
             time.sleep(1)
