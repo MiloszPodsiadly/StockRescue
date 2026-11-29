@@ -92,6 +92,7 @@ import static org.mockito.Mockito.doCallRealMethod;
 // Let all synchronized commands reach PostgreSQL rather than timing out in the small connection pool.
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.NONE,properties={"spring.datasource.hikari.connection-timeout=30000",
         "stockrescue.inventory.outbox-relay.enabled=false","stockrescue.inventory.outbox-relay.lease-duration=14s",
+        "stockrescue.inventory.outbox-relay.claim-size=25",
         "stockrescue.inventory.messaging.consumer-retry-initial=1s","stockrescue.inventory.messaging.consumer-retry-maximum=2s",
         "stockrescue.inventory.messaging.consumer-blocked-retry-interval=2s",
         "stockrescue.inventory.messaging.topic=stockrescue.inventory.events.inventory-commands-test",

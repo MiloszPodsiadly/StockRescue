@@ -57,7 +57,8 @@ CREATE INDEX membership_user_org_idx ON stockrescue.membership(user_id, org_id);
 
 CREATE TABLE stockrescue.audit_entry (
     id UUID PRIMARY KEY,
-    actor_user_id UUID NOT NULL REFERENCES stockrescue.user_account(id) ON DELETE RESTRICT,
+    actor_user_id UUID REFERENCES stockrescue.user_account(id) ON DELETE RESTRICT,
+    actor_type VARCHAR(16) NOT NULL DEFAULT 'USER' CHECK (actor_type IN ('USER','SYSTEM')),
     org_id UUID REFERENCES stockrescue.organization(id) ON DELETE RESTRICT,
     resource_type VARCHAR(64) NOT NULL CHECK (length(btrim(resource_type)) > 0),
     resource_id UUID NOT NULL,
@@ -65,7 +66,9 @@ CREATE TABLE stockrescue.audit_entry (
     changes JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(changes) = 'object'),
     reason VARCHAR(500),
     correlation_id VARCHAR(64) NOT NULL CHECK (correlation_id ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),
-    occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT audit_entry_actor_type_valid CHECK (
+        (actor_type='USER' AND actor_user_id IS NOT NULL) OR (actor_type='SYSTEM' AND actor_user_id IS NULL))
 );
 CREATE INDEX audit_entry_org_time_idx ON stockrescue.audit_entry(org_id, occurred_at, id);
 CREATE INDEX audit_entry_actor_time_idx ON stockrescue.audit_entry(actor_user_id, occurred_at);
@@ -3865,7 +3868,7 @@ CREATE TABLE stockrescue.data_import_run (
     store_id UUID,
     dataset_type VARCHAR(24) NOT NULL CHECK (dataset_type IN ('STORES','PRODUCTS','LOTS','OPENING_STOCK','DAILY_SALES','AVAILABILITY')),
     status VARCHAR(28) NOT NULL DEFAULT 'UPLOADED' CHECK (status IN ('UPLOADED','SCANNED','MAPPED','VALIDATING',
-        'VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED',
+        'VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED','DUPLICATE',
         'REJECTED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')),
     retry_status VARCHAR(28) CHECK (retry_status IS NULL OR retry_status IN ('UPLOADED','SCANNED','MAPPED','VALIDATING',
         'VALIDATED','VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT','COMMITTING')),
@@ -3873,6 +3876,8 @@ CREATE TABLE stockrescue.data_import_run (
     validation_revision INTEGER NOT NULL DEFAULT 0 CHECK (validation_revision BETWEEN 0 AND 1000),
     preview_digest BYTEA CHECK (preview_digest IS NULL OR octet_length(preview_digest)=32),
     reconciliation_run_id UUID,
+    duplicate_of_run_id UUID,
+    duplicate_semantic_sha256 BYTEA CHECK (duplicate_semantic_sha256 IS NULL OR octet_length(duplicate_semantic_sha256)=32),
     source_record_count INTEGER NOT NULL DEFAULT 0 CHECK (source_record_count BETWEEN 0 AND 100000),
     warning_count INTEGER NOT NULL DEFAULT 0 CHECK (warning_count BETWEEN 0 AND 100000),
     blocking_count INTEGER NOT NULL DEFAULT 0 CHECK (blocking_count BETWEEN 0 AND 100000),
@@ -3891,6 +3896,8 @@ CREATE TABLE stockrescue.data_import_run (
     CONSTRAINT data_import_run_request_identity UNIQUE (org_id,created_by_user_id,request_id),
     CONSTRAINT data_import_run_scope UNIQUE (org_id,id,store_id),
     CONSTRAINT data_import_run_source_scope UNIQUE (org_id,id,source_id,dataset_type),
+    CONSTRAINT data_import_run_duplicate_fk FOREIGN KEY (org_id,duplicate_of_run_id)
+        REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT,
     CONSTRAINT data_import_run_source_fk FOREIGN KEY (org_id,source_id)
         REFERENCES stockrescue.data_import_source(org_id,id) ON DELETE RESTRICT,
     CONSTRAINT data_import_run_store_fk FOREIGN KEY (org_id,store_id)
@@ -3902,7 +3909,11 @@ CREATE TABLE stockrescue.data_import_run (
     CONSTRAINT data_import_run_reconciliation_fk FOREIGN KEY (org_id,store_id,reconciliation_run_id)
         REFERENCES stockrescue.inventory_reconciliation_run(org_id,store_id,id) ON DELETE RESTRICT,
     CONSTRAINT data_import_run_retry_state CHECK ((status='FAILED_RECOVERABLE')=(retry_status IS NOT NULL)),
-    CONSTRAINT data_import_run_preview_state CHECK (status NOT IN ('PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED')
+    CONSTRAINT data_import_run_duplicate_state CHECK (
+        (status='DUPLICATE' AND duplicate_of_run_id IS NOT NULL AND duplicate_semantic_sha256 IS NOT NULL
+            AND duplicate_of_run_id<>id)
+        OR (status<>'DUPLICATE' AND duplicate_of_run_id IS NULL AND duplicate_semantic_sha256 IS NULL)),
+    CONSTRAINT data_import_run_preview_state CHECK (status NOT IN ('PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED','DUPLICATE')
         OR (preview_digest IS NOT NULL AND mapping_revision>0)),
     CONSTRAINT data_import_run_reconciliation_state CHECK ((status='RECONCILED')=(reconciliation_run_id IS NOT NULL)),
     CONSTRAINT data_import_opening_store_required CHECK (dataset_type<>'OPENING_STOCK' OR store_id IS NOT NULL),
@@ -3913,8 +3924,11 @@ CREATE INDEX data_import_run_store_page_idx ON stockrescue.data_import_run(org_i
 CREATE INDEX data_import_run_pending_activation_idx ON stockrescue.data_import_run(status,retry_status)
     WHERE status IN ('READY_TO_COMMIT','COMMITTING')
         OR (status='FAILED_RECOVERABLE' AND retry_status IN ('READY_TO_COMMIT','COMMITTING'));
+CREATE INDEX data_import_run_inactive_retention_idx ON stockrescue.data_import_run(updated_at,org_id,id)
+    WHERE status IN ('UPLOADED','SCANNED','MAPPED','VALIDATING','VALIDATED',
+        'VALIDATED_WITH_WARNINGS','PREVIEWED','READY_TO_COMMIT','FAILED_RECOVERABLE');
 CREATE UNIQUE INDEX data_import_opening_in_progress_unique ON stockrescue.data_import_run(org_id,store_id)
-    WHERE dataset_type='OPENING_STOCK' AND status NOT IN ('COMMITTED','RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED');
+    WHERE dataset_type='OPENING_STOCK' AND status NOT IN ('COMMITTED','RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED');
 CREATE UNIQUE INDEX data_import_opening_activated_unique ON stockrescue.data_import_run(org_id,store_id)
     WHERE dataset_type='OPENING_STOCK' AND status IN ('COMMITTED','RECONCILED');
 CREATE FUNCTION stockrescue.guard_data_import_run_insert() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
@@ -3965,6 +3979,8 @@ CREATE TABLE stockrescue.data_import_file (
         REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT
 );
 CREATE INDEX data_import_file_run_idx ON stockrescue.data_import_file(org_id,run_id,uploaded_at,id);
+CREATE INDEX data_import_file_retention_idx ON stockrescue.data_import_file(uploaded_at,org_id,run_id,id)
+    WHERE content IS NOT NULL;
 CREATE FUNCTION stockrescue.guard_data_import_file() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE current_status TEXT; existing_bytes BIGINT; used_bytes BIGINT;
 BEGIN
@@ -4001,7 +4017,7 @@ BEGIN
     SELECT status INTO current_status FROM stockrescue.data_import_run WHERE org_id=OLD.org_id AND id=OLD.run_id;
     IF OLD.content IS NOT NULL AND NEW.content IS NULL AND OLD.purged_at IS NULL AND NEW.purged_at IS NOT NULL
         AND NEW.purged_at>=OLD.uploaded_at+INTERVAL '90 days'
-        AND current_status IN ('COMMITTED','RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED')
+        AND current_status IN ('COMMITTED','RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
         AND (NEW.org_id,NEW.run_id,NEW.id,NEW.original_filename,NEW.media_type,NEW.byte_size,NEW.raw_sha256,NEW.uploaded_at)
             IS NOT DISTINCT FROM (OLD.org_id,OLD.run_id,OLD.id,OLD.original_filename,OLD.media_type,OLD.byte_size,OLD.raw_sha256,OLD.uploaded_at) THEN
         UPDATE stockrescue.data_import_storage_usage SET raw_bytes=raw_bytes-OLD.byte_size,updated_at=clock_timestamp()
@@ -4082,6 +4098,8 @@ CREATE TABLE stockrescue.data_import_staging_row (
         OR (raw_values IS NULL AND purged_at IS NOT NULL))
 );
 CREATE INDEX data_import_staging_page_idx ON stockrescue.data_import_staging_row(org_id,run_id,scan_generation,record_number,file_id);
+CREATE INDEX data_import_staging_retention_idx ON stockrescue.data_import_staging_row(staged_at,org_id,run_id,file_id,scan_generation,record_number)
+    WHERE raw_values IS NOT NULL;
 CREATE FUNCTION stockrescue.guard_data_import_staging_row() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE current_status TEXT; cell RECORD;
 BEGIN
@@ -4129,7 +4147,7 @@ BEGIN
     SELECT status INTO current_status FROM stockrescue.data_import_run WHERE org_id=OLD.org_id AND id=OLD.run_id;
     IF OLD.raw_values IS NOT NULL AND NEW.raw_values IS NULL AND OLD.purged_at IS NULL AND NEW.purged_at IS NOT NULL
         AND NEW.purged_at>=OLD.staged_at+INTERVAL '365 days'
-        AND current_status IN ('COMMITTED','RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED')
+        AND current_status IN ('COMMITTED','RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
         AND (NEW.org_id,NEW.run_id,NEW.file_id,NEW.scan_generation,NEW.record_number,NEW.raw_row_sha256,NEW.staged_at)
             IS NOT DISTINCT FROM (OLD.org_id,OLD.run_id,OLD.file_id,OLD.scan_generation,OLD.record_number,OLD.raw_row_sha256,OLD.staged_at) THEN
         row_bytes:=octet_length(OLD.raw_values::text);
@@ -4212,6 +4230,7 @@ CREATE TABLE stockrescue.data_import_preview_manifest (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
     CONSTRAINT data_import_preview_run_revision UNIQUE (org_id,run_id,mapping_revision,validation_revision),
     CONSTRAINT data_import_preview_binding UNIQUE (org_id,run_id,id,preview_digest,mapping_revision,validation_revision),
+    CONSTRAINT data_import_preview_activation_binding UNIQUE (org_id,run_id,id,preview_digest),
     CONSTRAINT data_import_preview_confirmation_parent UNIQUE (org_id,run_id,id,preview_digest,mapping_revision),
     CONSTRAINT data_import_preview_run_fk FOREIGN KEY (org_id,run_id)
         REFERENCES stockrescue.data_import_run(org_id,id) ON DELETE RESTRICT,
@@ -4662,6 +4681,9 @@ CREATE TABLE stockrescue.data_import_activation_outcome (
     run_id UUID NOT NULL,
     store_id UUID,
     approval_id UUID,
+    manifest_id UUID NOT NULL,
+    expected_run_version BIGINT NOT NULL CHECK (expected_run_version>=0),
+    count_manifest_id UUID,
     preview_digest BYTEA NOT NULL CHECK (octet_length(preview_digest)=32),
     scope_digest BYTEA,
     outcome JSONB NOT NULL CHECK (jsonb_typeof(outcome)='object' AND octet_length(outcome::text)<=65536),
@@ -4672,21 +4694,29 @@ CREATE TABLE stockrescue.data_import_activation_outcome (
     PRIMARY KEY (org_id,run_id),
     CONSTRAINT data_import_outcome_run_fk FOREIGN KEY (org_id,run_id,store_id)
         REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outcome_preview_fk FOREIGN KEY (org_id,run_id,manifest_id,preview_digest)
+        REFERENCES stockrescue.data_import_preview_manifest(org_id,run_id,id,preview_digest) ON DELETE RESTRICT,
+    CONSTRAINT data_import_outcome_count_manifest_fk FOREIGN KEY
+        (org_id,run_id,count_manifest_id,preview_digest,scope_digest)
+        REFERENCES stockrescue.data_import_manifest(org_id,run_id,id,preview_digest,scope_digest) ON DELETE RESTRICT,
     CONSTRAINT data_import_outcome_approval_fk FOREIGN KEY (org_id,run_id,approval_id,preview_digest,scope_digest)
         REFERENCES stockrescue.data_import_cutover_approval(org_id,run_id,id,preview_digest,scope_digest) ON DELETE RESTRICT,
     CONSTRAINT data_import_outcome_actor_fk FOREIGN KEY (org_id,activated_by_membership_id,activated_by_user_id)
         REFERENCES stockrescue.membership(org_id,id,user_id) ON DELETE RESTRICT,
     CONSTRAINT data_import_outcome_audit_fk FOREIGN KEY (org_id,audit_entry_id)
         REFERENCES stockrescue.audit_entry(org_id,id) ON DELETE RESTRICT,
-    CONSTRAINT data_import_outcome_scope_binding CHECK ((approval_id IS NULL)=(scope_digest IS NULL))
+    CONSTRAINT data_import_outcome_scope_binding CHECK ((approval_id IS NULL)=(scope_digest IS NULL)),
+    CONSTRAINT data_import_outcome_count_binding CHECK ((approval_id IS NULL)=(count_manifest_id IS NULL))
 );
 CREATE FUNCTION stockrescue.guard_data_import_activation_outcome() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE run_status TEXT; run_dataset TEXT; current_preview BYTEA; run_store UUID; audit_matches BOOLEAN;
+DECLARE run_status TEXT; run_dataset TEXT; current_preview BYTEA; run_store UUID; run_version BIGINT; audit_matches BOOLEAN;
 BEGIN
-    SELECT status,dataset_type,preview_digest,store_id INTO run_status,run_dataset,current_preview,run_store
+    SELECT status,dataset_type,preview_digest,store_id,version INTO run_status,run_dataset,current_preview,run_store,run_version
         FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR UPDATE;
     IF run_status IS DISTINCT FROM 'COMMITTING' OR current_preview IS DISTINCT FROM NEW.preview_digest
         OR run_store IS DISTINCT FROM NEW.store_id
+        OR run_version<>NEW.expected_run_version+1
+        OR (run_dataset='OPENING_STOCK')<>(NEW.count_manifest_id IS NOT NULL)
         OR (run_dataset='OPENING_STOCK')<>(NEW.approval_id IS NOT NULL)
         OR (run_dataset<>'OPENING_STOCK' AND NEW.scope_digest IS NOT NULL) THEN
         RAISE EXCEPTION 'Activation outcome must match one committing run and its approved scope' USING ERRCODE='23514';
@@ -4706,6 +4736,58 @@ CREATE TRIGGER data_import_activation_outcome_immutable BEFORE UPDATE OR DELETE 
     FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
 CREATE TRIGGER data_import_activation_outcome_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_activation_outcome
     FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+
+CREATE TABLE stockrescue.data_import_semantic_activation (
+    org_id UUID NOT NULL,
+    source_id UUID NOT NULL,
+    dataset_type VARCHAR(24) NOT NULL CHECK (dataset_type IN ('STORES','PRODUCTS','LOTS','OPENING_STOCK','DAILY_SALES','AVAILABILITY')),
+    store_id UUID,
+    semantic_sha256 BYTEA NOT NULL CHECK (octet_length(semantic_sha256)=32),
+    run_id UUID NOT NULL,
+    claimed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(claimed_at)),
+    CONSTRAINT data_import_semantic_activation_scope UNIQUE NULLS NOT DISTINCT
+        (org_id,source_id,dataset_type,store_id,semantic_sha256),
+    CONSTRAINT data_import_semantic_activation_run UNIQUE (org_id,run_id),
+    CONSTRAINT data_import_semantic_activation_source_fk FOREIGN KEY (org_id,source_id)
+        REFERENCES stockrescue.data_import_source(org_id,id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_semantic_activation_run_source_fk FOREIGN KEY (org_id,run_id,source_id,dataset_type)
+        REFERENCES stockrescue.data_import_run(org_id,id,source_id,dataset_type) ON DELETE RESTRICT,
+    CONSTRAINT data_import_semantic_activation_run_store_fk FOREIGN KEY (org_id,run_id,store_id)
+        REFERENCES stockrescue.data_import_run(org_id,id,store_id) ON DELETE RESTRICT,
+    CONSTRAINT data_import_semantic_activation_scope_kind CHECK
+        ((dataset_type IN ('LOTS','OPENING_STOCK','DAILY_SALES','AVAILABILITY'))=(store_id IS NOT NULL))
+);
+CREATE FUNCTION stockrescue.guard_data_import_semantic_activation() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT;
+BEGIN
+    SELECT status INTO run_status FROM stockrescue.data_import_run
+        WHERE org_id=NEW.org_id AND id=NEW.run_id AND source_id=NEW.source_id
+            AND dataset_type=NEW.dataset_type AND store_id IS NOT DISTINCT FROM NEW.store_id FOR UPDATE;
+    IF run_status IS DISTINCT FROM 'READY_TO_COMMIT' THEN
+        RAISE EXCEPTION 'Semantic activation identity requires one ready reviewed run' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER data_import_semantic_activation_insert_guard BEFORE INSERT ON stockrescue.data_import_semantic_activation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_semantic_activation();
+CREATE TRIGGER data_import_semantic_activation_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_semantic_activation
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE TRIGGER data_import_semantic_activation_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_semantic_activation
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
+CREATE FUNCTION stockrescue.assert_data_import_semantic_activation() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM stockrescue.data_import_run r
+            JOIN stockrescue.data_import_activation_outcome o ON o.org_id=r.org_id AND o.run_id=r.id
+            WHERE r.org_id=NEW.org_id AND r.id=NEW.run_id AND r.status IN ('COMMITTED','RECONCILED')) THEN
+        RAISE EXCEPTION 'A semantic activation identity requires its committed immutable outcome' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER data_import_semantic_activation_outcome_required
+    AFTER INSERT ON stockrescue.data_import_semantic_activation DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_semantic_activation();
 
 CREATE TABLE stockrescue.data_import_cutover_activation (
     id UUID PRIMARY KEY,
@@ -4727,7 +4809,7 @@ CREATE TABLE stockrescue.data_import_cutover_activation (
     store_timezone VARCHAR(100) NOT NULL CHECK (store_timezone=btrim(store_timezone) AND length(store_timezone) BETWEEN 1 AND 100),
     cutover_at TIMESTAMPTZ NOT NULL CHECK (isfinite(cutover_at)),
     complete_physical_scope BOOLEAN NOT NULL CHECK (complete_physical_scope),
-    declared_position_count INTEGER NOT NULL CHECK (declared_position_count BETWEEN 1 AND 500),
+    declared_position_count INTEGER NOT NULL CHECK (declared_position_count BETWEEN 1 AND 2000),
     declared_physical_units BIGINT NOT NULL CHECK (declared_physical_units>=0),
     physical_counted_by_membership_id UUID NOT NULL,
     physical_counted_by_user_id UUID NOT NULL,
@@ -5093,7 +5175,7 @@ CREATE TRIGGER data_import_event_inbox_no_truncate BEFORE TRUNCATE ON stockrescu
 CREATE FUNCTION stockrescue.guard_data_import_run() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE allowed BOOLEAN := FALSE; mapping_exists BOOLEAN; approval_exists BOOLEAN; preview_exists BOOLEAN;
         preview_confirmation_exists BOOLEAN; reconciliation_clean BOOLEAN;
-        header_count INTEGER; invalid_header BOOLEAN;
+        semantic_duplicate_valid BOOLEAN; header_count INTEGER; invalid_header BOOLEAN;
 BEGIN
     IF (NEW.id,NEW.org_id,NEW.source_id,NEW.store_id,NEW.dataset_type,NEW.created_by_membership_id,NEW.created_by_user_id,NEW.created_at)
         IS DISTINCT FROM (OLD.id,OLD.org_id,OLD.source_id,OLD.store_id,OLD.dataset_type,OLD.created_by_membership_id,OLD.created_by_user_id,OLD.created_at)
@@ -5105,7 +5187,30 @@ BEGIN
         AND NOT (OLD.status='UPLOADED' AND NEW.status='SCANNED') THEN
         RAISE EXCEPTION 'Scan facts are fixed when structural scanning completes' USING ERRCODE='23514';
     END IF;
-    IF OLD.status IN ('RECONCILED','REJECTED','FAILED_TERMINAL','ABORTED')
+    IF (NEW.duplicate_of_run_id,NEW.duplicate_semantic_sha256)
+        IS DISTINCT FROM (OLD.duplicate_of_run_id,OLD.duplicate_semantic_sha256)
+        AND NOT (OLD.status='READY_TO_COMMIT' AND NEW.status='DUPLICATE'
+            AND NEW.duplicate_of_run_id IS NOT NULL AND NEW.duplicate_semantic_sha256 IS NOT NULL) THEN
+        RAISE EXCEPTION 'Duplicate outcome is assigned only when a reviewed run is semantically deduplicated' USING ERRCODE='23514';
+    END IF;
+    IF OLD.status='READY_TO_COMMIT' AND NEW.status='DUPLICATE' THEN
+        SELECT EXISTS (
+            SELECT 1 FROM stockrescue.data_import_run original
+            JOIN stockrescue.data_import_semantic_activation semantic
+                ON semantic.org_id=original.org_id AND semantic.run_id=original.id
+            JOIN stockrescue.data_import_activation_outcome outcome
+                ON outcome.org_id=original.org_id AND outcome.run_id=original.id
+            WHERE original.org_id=NEW.org_id AND original.id=NEW.duplicate_of_run_id
+                AND original.source_id=NEW.source_id AND original.dataset_type=NEW.dataset_type
+                AND original.store_id IS NOT DISTINCT FROM NEW.store_id
+                AND original.status IN ('COMMITTED','RECONCILED')
+                AND semantic.semantic_sha256=NEW.duplicate_semantic_sha256
+        ) INTO semantic_duplicate_valid;
+        IF NOT semantic_duplicate_valid THEN
+            RAISE EXCEPTION 'A duplicate run must reference the successful equivalent activation in the same scope' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF OLD.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
         OR (OLD.status='COMMITTED' AND NEW.status IS NOT DISTINCT FROM OLD.status) THEN
         RAISE EXCEPTION 'Terminal import outcomes are immutable' USING ERRCODE='23514';
     END IF;
@@ -5115,11 +5220,11 @@ BEGIN
             WHEN 'UPLOADED' THEN NEW.status IN ('SCANNED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
             WHEN 'SCANNED' THEN NEW.status IN ('MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
             WHEN 'MAPPED' THEN NEW.status IN ('VALIDATING','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
-            WHEN 'VALIDATING' THEN NEW.status IN ('VALIDATED','VALIDATED_WITH_WARNINGS','REJECTED','FAILED_RECOVERABLE','FAILED_TERMINAL')
+            WHEN 'VALIDATING' THEN NEW.status IN ('VALIDATED','VALIDATED_WITH_WARNINGS','REJECTED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
             WHEN 'VALIDATED' THEN NEW.status IN ('PREVIEWED','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
             WHEN 'VALIDATED_WITH_WARNINGS' THEN NEW.status IN ('PREVIEWED','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
             WHEN 'PREVIEWED' THEN NEW.status IN ('READY_TO_COMMIT','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
-            WHEN 'READY_TO_COMMIT' THEN NEW.status IN ('COMMITTING','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
+            WHEN 'READY_TO_COMMIT' THEN NEW.status IN ('COMMITTING','DUPLICATE','MAPPED','FAILED_RECOVERABLE','FAILED_TERMINAL','ABORTED')
             WHEN 'COMMITTING' THEN NEW.status IN ('COMMITTED','FAILED_RECOVERABLE','FAILED_TERMINAL')
             WHEN 'FAILED_RECOVERABLE' THEN NEW.status IN (OLD.retry_status,'FAILED_TERMINAL','ABORTED')
             WHEN 'COMMITTED' THEN NEW.status='RECONCILED' AND OLD.dataset_type='OPENING_STOCK'
@@ -5166,7 +5271,7 @@ BEGIN
             RAISE EXCEPTION 'A preview requires an existing mapping revision and digest' USING ERRCODE='23514';
         END IF;
     END IF;
-    IF NEW.status IN ('PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED') THEN
+    IF NEW.status IN ('PREVIEWED','READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED','DUPLICATE') THEN
         SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_preview_manifest m WHERE m.org_id=NEW.org_id
             AND m.run_id=NEW.id AND m.preview_digest=NEW.preview_digest AND m.mapping_revision=NEW.mapping_revision
             AND m.validation_revision=NEW.validation_revision) INTO preview_exists;
@@ -5174,7 +5279,7 @@ BEGIN
             RAISE EXCEPTION 'A reviewed state requires its immutable generic preview manifest' USING ERRCODE='23514';
         END IF;
     END IF;
-    IF NEW.status IN ('READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED') THEN
+    IF NEW.status IN ('READY_TO_COMMIT','COMMITTING','COMMITTED','RECONCILED','DUPLICATE') THEN
         SELECT EXISTS(SELECT 1 FROM stockrescue.data_import_preview_confirmation c WHERE c.org_id=NEW.org_id
             AND c.run_id=NEW.id AND c.preview_digest=NEW.preview_digest AND c.mapping_revision=NEW.mapping_revision)
             INTO preview_confirmation_exists;
@@ -5282,6 +5387,12 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'A committed import run requires its transactional activation event' USING ERRCODE='23514';
     END IF;
+    IF NEW.status IN ('COMMITTED','RECONCILED') AND NOT EXISTS (
+        SELECT 1 FROM stockrescue.data_import_semantic_activation s
+        WHERE s.org_id=NEW.org_id AND s.run_id=NEW.id
+    ) THEN
+        RAISE EXCEPTION 'A committed import run requires its unique semantic activation claim' USING ERRCODE='23514';
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -5293,6 +5404,7 @@ COMMENT ON TABLE stockrescue.data_import_staging_row IS 'Immutable tenant-scoped
 COMMENT ON TABLE stockrescue.data_import_provenance IS 'Immutable source identity revisions bound to exact file, staged row, mapping and schema digests.';
 COMMENT ON TABLE stockrescue.data_import_manifest IS 'Immutable single-store opening scope, physical count, source document and preview binding.';
 COMMENT ON TABLE stockrescue.data_import_activation_outcome IS 'One immutable durable outcome per successfully activated import; canonical writes and activation event must share its transaction.';
+COMMENT ON TABLE stockrescue.data_import_semantic_activation IS 'One immutable successful semantic activation per tenant, source, dataset and store scope; exact duplicates reference its original run without repeating effects.';
 
 COMMENT ON TABLE stockrescue.transfer_outbox_event IS 'Immutable transfer aggregate facts published after the PostgreSQL transaction commits.';
 COMMENT ON TABLE stockrescue.transfer_outbox_delivery IS 'Leased, fenced at-least-once publication state for transfer aggregate events.';

@@ -12,13 +12,14 @@ public enum ImportRunStatus {
     COMMITTING,
     COMMITTED,
     RECONCILED,
+    DUPLICATE,
     REJECTED,
     FAILED_RECOVERABLE,
     FAILED_TERMINAL,
     ABORTED;
 
     public boolean terminal() {
-        return this == RECONCILED || this == REJECTED || this == FAILED_TERMINAL || this == ABORTED
+        return this == RECONCILED || this == DUPLICATE || this == REJECTED || this == FAILED_TERMINAL || this == ABORTED
                 || this == COMMITTED;
     }
 

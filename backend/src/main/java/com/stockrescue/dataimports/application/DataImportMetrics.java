@@ -10,6 +10,8 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Bounded data-import measurements; never tag metrics with tenant, actor, run or file data. */
 @Component
@@ -42,11 +44,27 @@ public final class DataImportMetrics {
     }
 
     public void finish(Timer.Sample sample, Operation operation, boolean succeeded) {
-        sample.stop(durations.get(operation).get(succeeded ? Outcome.SUCCESS : Outcome.FAILURE));
+        afterTransactionCompletion(committed -> sample.stop(durations.get(operation)
+                .get(succeeded && committed ? Outcome.SUCCESS : Outcome.FAILURE)));
     }
 
     public void replayed(RecoveryOperation operation) {
-        replays.get(operation).increment();
+        afterTransactionCompletion(committed -> {
+            if (committed) replays.get(operation).increment();
+        });
+    }
+
+    private static void afterTransactionCompletion(java.util.function.Consumer<Boolean> action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.accept(true);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                action.accept(status == TransactionSynchronization.STATUS_COMMITTED);
+            }
+        });
     }
 
     public enum Operation { PARSE, VALIDATE, ACTIVATE }

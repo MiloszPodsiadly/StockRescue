@@ -40,10 +40,11 @@ public class DataImportEventDeliveryService {
     private final DataImportOutboxRepository outbox;
     private final DataImportEventCodec codec;
     private final AuditWriter audit;
+    private final ImportRunActionPolicy actions;
 
     public DataImportEventDeliveryService(AccessPolicy access,ImportRunRepository runs,DataImportOutboxRepository outbox,
-            DataImportEventCodec codec,AuditWriter audit) {
-        this.access=access;this.runs=runs;this.outbox=outbox;this.codec=codec;this.audit=audit;
+            DataImportEventCodec codec,AuditWriter audit, ImportRunActionPolicy actions) {
+        this.access=access;this.runs=runs;this.outbox=outbox;this.codec=codec;this.audit=audit;this.actions=actions;
     }
 
     @Transactional(readOnly=true)
@@ -76,6 +77,7 @@ public class DataImportEventDeliveryService {
             if(!MessageDigest.isEqual(previous.requestFingerprint(),fingerprint)) conflict();
             return result(previous,outbox.status(organization,runId));
         }
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.REDRIVE_EVENT);
         OutboxEvent parked=outbox.lockParked(organization,runId);
         if(parked==null) throw new OrganizationUnavailableException();
         String source=fingerprint(parked.payload());

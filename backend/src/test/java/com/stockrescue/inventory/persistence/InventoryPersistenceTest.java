@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -50,7 +51,7 @@ class InventoryPersistenceTest {
         source=dataSource(DATABASE);
         jdbc=JdbcClient.create(source);
         transactions=new TransactionTemplate(new JdbcTransactionManager(source));
-        repository=new InventoryRepository(jdbc,new ObjectMapper());
+        repository=new InventoryRepository(jdbc,new JdbcTemplate(source),new ObjectMapper());
         migrations(source).migrate();
     }
     @AfterAll static void stop() { DATABASE.stop(); }
@@ -60,7 +61,7 @@ class InventoryPersistenceTest {
         flyway.validate();
         MigrationAssertions.assertCurrent(flyway);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(jdbc.sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='stockrescue'").query(Integer.class).single()).isEqualTo(90);
+        assertThat(jdbc.sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='stockrescue'").query(Integer.class).single()).isEqualTo(91);
     }
 
     @Test void openingStoreLockSerializesOrdinaryInventoryWriters() throws Exception {

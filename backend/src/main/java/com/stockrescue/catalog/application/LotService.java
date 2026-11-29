@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class LotService {
+    public record ImportIdentityScope(UUID productId,String lotCode) { }
     public record Registration(ManufacturerLot lot,boolean created) { }
     public record ArchiveResult(ManufacturerLot lot,boolean created) { }
     public record Page(List<ManufacturerLot> items,boolean hasMore,boolean canRegister) { }
@@ -47,6 +48,7 @@ public class LotService {
         reason=reason.strip();
         var observed=existing(org,id);
         var product=products.lockForReference(org,observed.data().productId()).orElseThrow(OrganizationUnavailableException::new);
+        lots.lockImportIdentity(org,observed.data().productId(),observed.data().lotCode());
         var current=lots.lockForCorrection(org,id).orElseThrow(OrganizationUnavailableException::new);
         var digest=CatalogCommandDigest.of("LOT_ARCHIVE",id.toString(),Long.toString(expectedVersion),reason);
         var previous=lots.archiveReceipt(actor,org,request);
@@ -72,7 +74,9 @@ public class LotService {
     public CorrectionResult correct(UUID actor,UUID org,UUID id,UUID request,LotMetadataCorrection command) {
         var administrator=access.requireOrganizationAction(actor,org,OrganizationAction.MANAGE_CATALOG,true);
         if (request==null || command==null) throw new CatalogFailure(CatalogFailure.Kind.INVALID_LOT);
-        var product=products.lockForReference(org,existing(org,id).data().productId()).orElseThrow(OrganizationUnavailableException::new);
+        var observed=existing(org,id);
+        var product=products.lockForReference(org,observed.data().productId()).orElseThrow(OrganizationUnavailableException::new);
+        lots.lockImportIdentity(org,observed.data().productId(),observed.data().lotCode());
         var current=lots.lockForCorrection(org,id).orElseThrow(OrganizationUnavailableException::new);
         var digest=command.fingerprint(id);
         var recorded=corrections.receipt(actor,org,request);
@@ -148,14 +152,34 @@ public class LotService {
         var product = products.lockForReference(org, data.productId()).orElseThrow(OrganizationUnavailableException::new);
         if (!product.active()) throw new CatalogFailure(CatalogFailure.Kind.INACTIVE);
         lots.lockImportIdentity(org, data.productId(), data.lotCode());
-        var matches = lots.findByProductAndCodeForUpdate(org, data.productId(), data.lotCode());
-        if (matches.size() > 1) throw new CatalogFailure(CatalogFailure.Kind.CONFLICT);
+        var matches = lots.findByProductAndIdentityForUpdate(org, data.productId(), data.lotCode(), data.manufacturerIdentityKey());
+        if (matches.size() > 1) throw new CatalogFailure(CatalogFailure.Kind.AMBIGUOUS_LOT_IDENTITY);
         if (!matches.isEmpty()) {
             var current = matches.getFirst();
             if (!current.active() || !sameImportedLot(current.data(), data)) throw new CatalogFailure(CatalogFailure.Kind.CONFLICT);
             return new Registration(current, false);
         }
         return register(actor, org, request, storeId, data);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public List<ManufacturerLot> importIdentityMatches(UUID actor,UUID org,UUID storeId,UUID productId,
+            String lotCode,String manufacturerIdentityKey) {
+        if (storeId==null) throw new OrganizationUnavailableException();
+        access.requireStore(actor,org,storeId,StoreAction.PREPARE_DATA_IMPORT,false);
+        return lots.findByProductAndIdentity(org,productId,lotCode,manufacturerIdentityKey);
+    }
+
+    @Transactional
+    public void lockImportIdentityScopes(UUID actor,UUID org,UUID storeId,List<ImportIdentityScope> scopes) {
+        if (storeId==null) throw new OrganizationUnavailableException();
+        access.requireStore(actor,org,storeId,StoreAction.PREPARE_DATA_IMPORT,true);
+        var orderedScopes=scopes.stream().distinct()
+                .sorted(java.util.Comparator.comparing(ImportIdentityScope::productId)
+                        .thenComparing(ImportIdentityScope::lotCode)).toList();
+        orderedScopes.stream().map(ImportIdentityScope::productId).distinct().sorted()
+                .forEach(productId -> products.lockForReference(org,productId));
+        orderedScopes.forEach(scope -> lots.lockImportIdentity(org,scope.productId(),scope.lotCode()));
     }
 
     private OrganizationAccess authorizeRegistration(UUID actor, UUID org, UUID storeId, LotData data) {

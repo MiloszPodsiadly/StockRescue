@@ -108,6 +108,7 @@ class DataImportRestartTest {
             UUID actor = UUID.randomUUID();
             UUID organization = UUID.randomUUID();
             UUID runId;
+            Map<String, Object> activationIntent;
             var email = actor + "@example.test";
             var browser = new Browser();
 
@@ -155,7 +156,13 @@ class DataImportRestartTest {
                 assertThat(confirmation.statusCode()).as(confirmation.body()).isEqualTo(200);
                 assertThat(browser.tree(confirmation).path("status").asString()).isEqualTo("READY_TO_COMMIT");
 
-                var activation = browser.writeJson(runPath + "/activate", Map.of());
+                var readyRun = browser.get(runPath);
+                assertThat(readyRun.statusCode()).as(readyRun.body()).isEqualTo(200);
+                var ready = browser.tree(readyRun);
+                activationIntent = Map.of("manifestId", ready.path("previewManifestId").asString(),
+                        "expectedPreviewSha256", ready.path("previewSha256").asString(),
+                        "expectedRunVersion", ready.path("version").asLong());
+                var activation = browser.writeJson(runPath + "/activate", activationIntent);
                 assertThat(activation.statusCode()).as(activation.body()).isEqualTo(201);
                 assertThat(browser.tree(activation).path("status").asString()).isEqualTo("COMMITTED");
                 assertThat(browser.tree(activation).path("idempotentReplay").asBoolean()).isFalse();
@@ -182,10 +189,14 @@ class DataImportRestartTest {
                 assertThat(delivery.statusCode()).as(delivery.body()).isEqualTo(200);
                 assertThat(browser.tree(delivery).path("deliveryStatus").asString()).isIn("PENDING", "RETRYING");
 
-                var replay = browser.writeJson(runPath + "/activate", Map.of());
+                var replay = browser.writeJson(runPath + "/activate", activationIntent);
                 assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
                 assertThat(browser.tree(replay).path("status").asString()).isEqualTo("COMMITTED");
                 assertThat(browser.tree(replay).path("idempotentReplay").asBoolean()).isTrue();
+                var recovered = browser.get(runPath + "/activation-outcome");
+                assertThat(recovered.statusCode()).as(recovered.body()).isEqualTo(200);
+                assertThat(browser.tree(recovered).path("manifestId").asString()).isEqualTo(activationIntent.get("manifestId"));
+                assertThat(browser.tree(recovered).path("idempotentReplay").asBoolean()).isFalse();
                 var jdbc = application.getBean(JdbcClient.class);
                 assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.product WHERE org_id=:org AND sku_normalized='MILK-RESTART'")
                         .param("org", organization).query(Long.class).single()).isEqualTo(1);

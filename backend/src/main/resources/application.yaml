@@ -98,7 +98,10 @@ stockrescue:
     activation:
       max-records: ${DATA_IMPORT_ACTIVATION_MAX_RECORDS:500}
     retention:
-      fixed-delay: ${DATA_IMPORT_RETENTION_DELAY:24h}
+      fixed-delay: ${DATA_IMPORT_RETENTION_DELAY:1m}
+      inactive-days: ${DATA_IMPORT_RETENTION_INACTIVE_DAYS:30}
+      maximum-batches: ${DATA_IMPORT_RETENTION_MAXIMUM_BATCHES:20}
+      maximum-runtime: ${DATA_IMPORT_RETENTION_MAXIMUM_RUNTIME:30s}
   inventory:
     messaging:
       topic: ${INVENTORY_EVENTS_TOPIC:stockrescue.inventory.events.v1}

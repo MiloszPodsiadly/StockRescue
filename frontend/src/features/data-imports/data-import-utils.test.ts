@@ -42,6 +42,7 @@ describe('data import workspace rules', () => {
     expect(canEditImportMapping('READY_TO_COMMIT')).toBe(true)
     expect(canEditImportMapping('COMMITTED')).toBe(false)
     expect(isTerminalImportStatus('ABORTED')).toBe(true)
+    expect(isTerminalImportStatus('DUPLICATE')).toBe(true)
     expect(isTerminalImportStatus('FAILED_RECOVERABLE')).toBe(false)
   })
 

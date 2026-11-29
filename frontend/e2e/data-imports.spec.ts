@@ -3,6 +3,89 @@ import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, APIResponse, Browser, BrowserContext, Page } from '@playwright/test'
 import { clickWhenAdmitted, submitCapturedWhenAdmitted } from './support/admission'
 
+test('upload intent recovers the same server-accepted file after its response is lost and the page reloads', async ({ browser }) => {
+  test.setTimeout(120000)
+  const owner = await createAccount(browser, 'upload-recovery')
+  const suffix = randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()
+  const organization = await write<{ id: string }>(owner.context.request, '/api/v1/organizations', {
+    requestId: randomUUID(), name: `Upload recovery ${suffix}`,
+  }, 201)
+  await write(owner.context.request, '/api/v1/auth/active-organization', { organizationId: organization.id }, 200)
+  const base = `/api/v1/organizations/${organization.id}`
+  const source = await write<{ id: string }>(owner.context.request, `${base}/data-imports/sources`, {
+    sourceKey: `recovery-${suffix.toLowerCase()}`, kind: 'SPREADSHEET', displayName: `Recovery source ${suffix}`,
+  }, 201)
+  const page = await owner.context.newPage()
+  const filename = 'recovery-catalog.csv'
+  const csv = `sku,name\nRECOVERY-${suffix},Recovery bread ${suffix}\n`
+  const requestIds: string[] = []
+  let originalRunId = ''
+  try {
+    await page.goto(`/organizations/${organization.id}/data-imports`)
+    await expect(page.getByRole('heading', { name: 'Data imports', exact: true })).toBeVisible()
+    await page.getByLabel('Import source').selectOption(source.id)
+    await page.getByLabel('CSV file').setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
+    const uploadPath = `${base}/data-imports/uploads`
+    await page.route(url => url.pathname === uploadPath, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      requestIds.push(route.request().headers()['idempotency-key'] ?? '')
+      if (requestIds.length === 1) {
+        const accepted = await route.fetch()
+        expect(accepted.status()).toBe(201)
+        const body = await accepted.json() as { run: { runId: string } }
+        originalRunId = body.run.runId
+        await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL_ERROR' }) })
+      } else await route.continue()
+    })
+
+    const ambiguousResponse = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/data-imports/uploads'))
+    await page.getByRole('button', { name: 'Upload and inspect', exact: true }).click()
+    expect((await ambiguousResponse).status(), `intercepted request keys: ${requestIds.length}`).toBe(502)
+    await expect(page.getByRole('region', { name: 'Saved upload recovery', exact: true })).toBeVisible()
+    const savedIntent = await page.evaluate(() => Object.entries(sessionStorage)
+      .find(([key]) => key.startsWith('stockrescue.data-import-upload.v1.'))?.[1] ?? '')
+    expect(savedIntent).toContain(requestIds[0])
+    expect(savedIntent).not.toContain(filename)
+    expect(savedIntent).not.toContain(csv)
+    expect(requestIds[0]).toBeTruthy()
+
+    await page.getByLabel('CSV file').setInputFiles({
+      name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv.replace(`RECOVERY-${suffix}`, `CHANGED-${suffix}`), 'utf8'),
+    })
+    await page.getByRole('button', { name: 'Check or resume saved upload', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('do not match the saved upload')
+    expect(requestIds).toHaveLength(1)
+
+    await page.reload()
+    await expect(page.getByRole('region', { name: 'Saved upload recovery', exact: true })).toBeVisible()
+    await page.getByLabel('CSV file').setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
+    const replay = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/data-imports/uploads'))
+    await page.getByRole('button', { name: 'Check or resume saved upload', exact: true }).click()
+    const response = await replay
+    expect(response.status()).toBe(200)
+    const recovered = await response.json() as { run: { runId: string }, idempotentReplay: boolean }
+    expect(recovered.idempotentReplay).toBe(true)
+    expect(recovered.run.runId).toBe(originalRunId)
+    expect(requestIds).toHaveLength(2)
+    expect(requestIds[1]).toBe(requestIds[0])
+    await expect(page.getByRole('heading', { name: 'Column mapping', exact: true })).toBeVisible({ timeout: 30000 })
+    expect(new URL(page.url()).pathname).toContain(originalRunId)
+    expect(await page.evaluate(() => Object.keys(sessionStorage)
+      .some(key => key.startsWith('stockrescue.data-import-upload.v1.')))).toBe(false)
+
+    const listed = await admitted(() => owner.context.request.get(`${base}/data-imports/runs?dataset=PRODUCTS&sourceId=${source.id}&offset=0&limit=25`), 200)
+    const runs = await listed.json() as { items: { runId: string }[] }
+    expect(runs.items.filter(run => run.runId === originalRunId)).toHaveLength(1)
+    expect(runs.items).toHaveLength(1)
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await page.close()
+    await owner.context.close()
+  }
+})
+
 test('owner reviews a UTF-8 product import through validation, exact preview and activation', async ({ page, context }) => {
   test.setTimeout(360000)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -28,6 +111,7 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   await clickWhenAdmitted(page, page.getByRole('button', { name: 'Register source', exact: true }),
     page.getByRole('status').filter({ hasText: 'Import source registered.' }))
   await page.getByLabel('Import source').selectOption({ label: `${sourceName} · SPREADSHEET` })
+  const sourceId = await page.getByLabel('Import source').inputValue()
 
   const sku = `IMPORT-${suffix}`
   const untrustedProductName = `Shelf stable bread ${suffix} <img src=x onerror=window.stockRescueImportXss=true>`
@@ -111,7 +195,7 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   await expect(page.getByText('auditEntryId', { exact: true })).toBeVisible()
   await expect(page.getByText('manifestId', { exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Committed business outcome', exact: true }).getByRole('status'))
-    .toContainText('exact replay')
+    .toContainText('saved activation outcome')
   const viewport = await page.evaluate(() => ({
     innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -123,6 +207,53 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   expect(viewport.scrollWidth, JSON.stringify(viewport)).toBeLessThanOrEqual(viewport.innerWidth)
   expect(await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]
     .some(key => `${key}=${localStorage.getItem(key) ?? sessionStorage.getItem(key) ?? ''}`.includes('Shelf stable bread')))).toBe(false)
+
+  const duplicateUploadPath = `${base}/data-imports/uploads?sourceId=${sourceId}&dataset=PRODUCTS&filename=equivalent-reformatted.csv&delimiter=COMMA`
+  const csrf = await admitted(() => context.request.get('/api/v1/auth/csrf'), 200)
+  const { token } = await csrf.json() as { token: string }
+  const duplicateUpload = await admitted(() => context.request.post(duplicateUploadPath, {
+    headers: { 'X-CSRF-TOKEN': token, 'Idempotency-Key': randomUUID(), 'Content-Type': 'text/csv' },
+    data: Buffer.from(csv.replace('Keep for source audit', 'Formatting-only source note'), 'utf8'),
+  }), 201)
+  const duplicateUploadResult = await duplicateUpload.json() as { run: { runId: string } }
+  const duplicateRunId = duplicateUploadResult.run.runId
+  const duplicateColumns = [
+    { sourceColumn: 'sku', targetField: 'sku', ignored: false },
+    { sourceColumn: 'name', targetField: 'name', ignored: false },
+    { sourceColumn: 'base_unit', targetField: '', ignored: true },
+    { sourceColumn: 'date_marking_type', targetField: 'date_marking_type', ignored: false },
+    { sourceColumn: 'storage_category', targetField: 'storage_category', ignored: false },
+    { sourceColumn: 'category', targetField: 'category', ignored: false },
+    { sourceColumn: 'classification_profile', targetField: 'classification_profile', ignored: false },
+    { sourceColumn: 'classification_source_type', targetField: 'classification_source_type', ignored: false },
+    { sourceColumn: 'classification_evidence_reference', targetField: 'classification_evidence_reference', ignored: false },
+    { sourceColumn: 'classification_reason', targetField: 'classification_reason', ignored: false },
+    { sourceColumn: 'verified_unit', targetField: 'base_unit', ignored: false },
+    { sourceColumn: 'source_note', targetField: '', ignored: true },
+  ]
+  const duplicateRunPath = `${base}/data-imports/runs/${duplicateRunId}`
+  await write(context.request, `${duplicateRunPath}/mapping`, { columns: duplicateColumns, dateFormat: 'NONE', quantityFormat: 'NONE' }, 200)
+  await write(context.request, `${duplicateRunPath}/mapping`, { columns: duplicateColumns, dateFormat: 'NONE', quantityFormat: 'NONE' }, 200)
+  const duplicateValidation = await write<{ blockingCount: number }>(context.request, `${duplicateRunPath}/validation`, {}, 200)
+  expect(duplicateValidation.blockingCount).toBe(0)
+  const duplicatePreview = await write<{ previewSha256: string }>(context.request, `${duplicateRunPath}/preview`, {}, 201)
+  await write(context.request, `${duplicateRunPath}/preview/confirm`, {
+    previewSha256: duplicatePreview.previewSha256, acknowledgeWarnings: true,
+  }, 200)
+  const duplicateReady = await admitted(() => context.request.get(duplicateRunPath), 200)
+  const duplicateReadyRun = await duplicateReady.json() as { version: number, previewManifestId: string, previewSha256: string }
+  const duplicateActivation = await write<{ status: string, idempotentReplay: boolean }>(context.request,
+    `${duplicateRunPath}/activate`, {
+      manifestId: duplicateReadyRun.previewManifestId,
+      expectedPreviewSha256: duplicateReadyRun.previewSha256,
+      expectedRunVersion: duplicateReadyRun.version,
+    }, 200)
+  expect(duplicateActivation.status).toBe('DUPLICATE')
+  expect(duplicateActivation.idempotentReplay).toBe(false)
+  await page.goto(`/organizations/${organization.id}/data-imports/runs/${duplicateRunId}`)
+  await expect(page.getByRole('heading', { name: 'Equivalent import already activated', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open original activated run', exact: true }))
+    .toHaveAttribute('href', `/organizations/${organization.id}/data-imports/runs/${runId}`)
 })
 
 test('operators import, configure and open a complete store from the browser with safe recovery gates', async ({ browser }) => {
@@ -239,7 +370,40 @@ test('operators import, configure and open a complete store from the browser wit
     const staleOpening = await prepareImport(page, organization.id, 'OPENING_STOCK', scopedSourceName, 'stale-opening.csv',
       openingRows(storeCode, sku, lotCode, locationOne, locationTwo, dates.localDate, `${suffix}-STALE`, 100),
       storeId, { date: dates.localDate, cutoverAt: dates.cutoverAt, evidenceReference: `reviewed-count-${suffix}` })
+    const ownerRunBeforeApproval = await admitted(() => owner.context.request.get(`${base}/data-imports/runs/${staleOpening.runId}`), 200)
+    expect((await ownerRunBeforeApproval.json() as { allowedActions: string[] }).allowedActions).not.toContain('APPROVE_CUTOVER')
+    await expect(page.getByRole('button', { name: 'Approve opening cutover', exact: true })).toHaveCount(0)
     await approveOpening(approverPage, organization.id, staleOpening.runId)
+    const activationConsent = approverPage.getByLabel(/I reviewed the confirmed manifest/)
+    await activationConsent.check()
+    await expect(activationConsent).toBeChecked()
+    const staleRunResponse = await admitted(() => approver.context.request.get(`${base}/data-imports/runs/${staleOpening.runId}`), 200)
+    const staleRunView = await staleRunResponse.json() as {
+      previewManifestId: string, previewSha256: string, version: number, countManifestId: string, approvalId: string,
+    }
+    let activationRequests = 0
+    approverPage.on('request', request => {
+      if (request.url().endsWith(`/data-imports/runs/${staleOpening.runId}/activate`) && request.method() === 'POST') {
+        activationRequests++
+      }
+    })
+    await changeStoreRole(owner.context.request, organization.id, memberId, storeId, 'INVENTORY_OPERATOR')
+    await approverPage.bringToFront()
+    const revokedActivation = approverPage.waitForResponse(response => response.url().endsWith(`/data-imports/runs/${staleOpening.runId}/activate`)
+      && response.request().method() === 'POST')
+    await approverPage.getByRole('button', { name: 'Activate confirmed import', exact: true }).click()
+    expect((await revokedActivation).status()).toBe(403)
+    await expect(activationConsent).toHaveCount(0)
+    await expect(approverPage.getByText('This account cannot activate the saved run.', { exact: false })).toBeVisible()
+    expect(activationRequests).toBe(1)
+
+    await changeStoreRole(owner.context.request, organization.id, memberId, storeId, 'STORE_MANAGER')
+    await approverPage.reload()
+    await expect(activationConsent).toBeVisible()
+    await expect(activationConsent).not.toBeChecked()
+    await expect(approverPage.getByRole('button', { name: 'Activate confirmed import', exact: true })).toBeDisabled()
+    expect(activationRequests).toBe(1)
+
     await page.goto(`/organizations/${organization.id}/catalog/lots/${lotId}`)
     await recordLotSafetyEvidence(page, suffix, 'revised')
     await approverPage.goto(`/organizations/${organization.id}/data-imports/runs/${staleOpening.runId}`)
@@ -247,7 +411,12 @@ test('operators import, configure and open a complete store from the browser wit
     const staleResponse = approverPage.waitForResponse(response => response.url().endsWith(`/data-imports/runs/${staleOpening.runId}/activate`)
       && response.request().method() === 'POST')
     await approverPage.getByRole('button', { name: 'Activate confirmed import', exact: true }).click()
-    expect((await staleResponse).status()).toBe(409)
+    const staleActivationResponse = await staleResponse
+    expect(staleActivationResponse.status()).toBe(409)
+    expect(staleActivationResponse.request().postDataJSON()).toMatchObject({
+      expectedPreviewSha256: staleRunView.previewSha256, expectedRunVersion: staleRunView.version,
+      manifestId: staleRunView.previewManifestId, countManifestId: staleRunView.countManifestId, approvalId: staleRunView.approvalId,
+    })
     await expect(approverPage.getByText('Check the durable run status before any retry.', { exact: false })).toBeVisible()
     await expect(approverPage.getByText('READY_TO_COMMIT', { exact: true })).toBeVisible()
     await approverPage.getByLabel('I confirm that this run should be aborted before activation.').check()
@@ -277,9 +446,10 @@ test('operators import, configure and open a complete store from the browser wit
     await expect(page.getByRole('region', { name: 'Selected inventory position' })).toContainText('On hand')
     await expect(page.getByRole('region', { name: 'Selected inventory position' })).toContainText('100 EA')
 
-    const exactReplay = await write<{ idempotentReplay: boolean }>(owner.context.request,
-      `${base}/data-imports/runs/${openingRun.runId}/activate`, {}, 200)
-    expect(exactReplay.idempotentReplay).toBe(true)
+    const recoveredOutcome = await admitted(() => owner.context.request.get(
+      `${base}/data-imports/runs/${openingRun.runId}/activation-outcome`), 200)
+    const savedOutcome = await recoveredOutcome.json() as { idempotentReplay: boolean }
+    expect(savedOutcome.idempotentReplay).toBe(false)
 
     const equivalentOpeningCsv = [
       'store,sku,lot,storage_location,quantity,as_of_date,source_reference',
@@ -296,18 +466,16 @@ test('operators import, configure and open a complete store from the browser wit
       response.url().endsWith(`/data-imports/runs/${equivalentOpening.runId}/activate`)
         && response.request().method() === 'POST')
     await approverPage.getByRole('button', { name: 'Activate confirmed import', exact: true }).click()
-    expect((await equivalentActivation).status()).toBe(409)
-    await expect(approverPage.getByText('Check the durable run status before any retry.', { exact: false })).toBeVisible()
+    const equivalentActivationResponse = await equivalentActivation
+    expect(equivalentActivationResponse.status()).toBe(200)
+    expect(await equivalentActivationResponse.json()).toMatchObject({
+      status: 'DUPLICATE', idempotentReplay: false,
+    })
     const equivalentStatus = await admitted(() => owner.context.request.get(
       `${base}/data-imports/runs/${equivalentOpening.runId}`), 200)
-    expect((await equivalentStatus.json() as { status: string }).status).toBe('READY_TO_COMMIT')
-    await approverPage.getByLabel('I confirm that this run should be aborted before activation.').check()
-    const equivalentAbort = approverPage.waitForResponse(response =>
-      response.url().endsWith(`/data-imports/runs/${equivalentOpening.runId}/abort`)
-        && response.request().method() === 'POST')
-    await approverPage.getByRole('button', { name: 'Abort import run', exact: true }).click()
-    expect((await equivalentAbort).status()).toBe(200)
-    await expect(approverPage.getByText('ABORTED', { exact: true })).toBeVisible()
+    expect((await equivalentStatus.json() as { status: string, duplicateOfRunId: string })).toMatchObject({
+      status: 'DUPLICATE', duplicateOfRunId: openingRun.runId,
+    })
     await page.goto(`/organizations/${organization.id}/stores/${storeId}/inventory`)
     await expect(page.getByRole('heading', { name: 'Inventory', exact: true })).toBeVisible()
     const preservedPosition = page.getByRole('row').filter({ hasText: locationOne })
@@ -546,9 +714,27 @@ async function grantStoreRole(request: APIRequestContext, organizationId: string
   return result
 }
 
+async function changeStoreRole(request: APIRequestContext, organizationId: string, membershipId: string,
+  storeId: string, role: 'STORE_MANAGER' | 'INVENTORY_OPERATOR') {
+  const base = `/api/v1/organizations/${organizationId}`
+  const response = await admitted(() => request.get(`${base}/members`), 200)
+  const members = await response.json() as { items: { id: string, version: number,
+    grants: { storeId: string, role: string, version: number }[] }[] }
+  const member = members.items.find(item => item.id === membershipId)!
+  const grant = member.grants.find(item => item.storeId === storeId)!
+  await write(request, `${base}/members/${membershipId}/store-grants/${storeId}`, {
+    memberVersion: member.version, grantVersion: grant.version, role,
+    reason: 'Revalidate the current opening activation permission',
+  }, 200, 'PUT')
+}
+
 async function approveOpening(page: Page, organizationId: string, runId: string) {
   await page.goto(`/organizations/${organizationId}/data-imports/runs/${runId}`)
   await expect(page.getByText('PREVIEWED', { exact: true })).toBeVisible()
+  const beforeApproval = await admitted(() => page.request.get(`/api/v1/organizations/${organizationId}/data-imports/runs/${runId}`), 200)
+  const beforeActions = (await beforeApproval.json() as { allowedActions: string[] }).allowedActions
+  expect(beforeActions).toContain('APPROVE_CUTOVER')
+  expect(beforeActions).not.toContain('ACTIVATE')
   const acknowledgement = page.getByRole('checkbox', { name: 'I reviewed the complete count and approve the exact saved preview digest.' })
   await expect(acknowledgement).toBeVisible({ timeout: 10000 })
   await acknowledgement.check({ timeout: 10000 })
@@ -557,6 +743,8 @@ async function approveOpening(page: Page, organizationId: string, runId: string)
   await expect(approveButton).toBeEnabled({ timeout: 5000 })
   await approveButton.click({ timeout: 10000 })
   await expect(page.getByText('READY_TO_COMMIT', { exact: true })).toBeVisible()
+  const readyForActivation = await admitted(() => page.request.get(`/api/v1/organizations/${organizationId}/data-imports/runs/${runId}`), 200)
+  expect((await readyForActivation.json() as { allowedActions: string[] }).allowedActions).toContain('ACTIVATE')
 }
 
 function openingRows(store: string, sku: string, lot: string, firstLocation: string, secondLocation: string,

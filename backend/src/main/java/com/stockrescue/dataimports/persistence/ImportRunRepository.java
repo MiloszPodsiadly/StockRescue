@@ -73,7 +73,8 @@ public class ImportRunRepository {
     public Optional<RunDetail> detail(UUID organizationId, UUID runId) {
         return jdbc.sql("""
                 SELECT id,source_id,store_id,dataset_type,status,retry_status,mapping_revision,validation_revision,
-                    preview_digest,reconciliation_run_id,source_record_count,headers::text AS headers_json,
+                    preview_digest,reconciliation_run_id,duplicate_of_run_id,duplicate_semantic_sha256,
+                    source_record_count,headers::text AS headers_json,
                     delimiter,version,warning_count,blocking_count,created_at,updated_at,failure_code,
                     EXISTS (SELECT 1 FROM stockrescue.data_import_preview_confirmation c
                         WHERE c.org_id=data_import_run.org_id AND c.run_id=data_import_run.id
@@ -86,7 +87,9 @@ public class ImportRunRepository {
                         ImportRunStatus.valueOf(row.getString("status")),
                         row.getString("retry_status") == null ? null : ImportRunStatus.valueOf(row.getString("retry_status")),
                         row.getInt("mapping_revision"), row.getInt("validation_revision"), row.getBytes("preview_digest"),
-                        row.getObject("reconciliation_run_id", UUID.class), row.getInt("source_record_count"), row.getString("headers_json"),
+                        row.getObject("reconciliation_run_id", UUID.class), row.getObject("duplicate_of_run_id", UUID.class),
+                        row.getBytes("duplicate_semantic_sha256"),
+                        row.getInt("source_record_count"), row.getString("headers_json"),
                         row.getString("delimiter"), row.getLong("version"), row.getInt("warning_count"), row.getInt("blocking_count"),
                         row.getTimestamp("created_at").toInstant(),
                         row.getTimestamp("updated_at").toInstant(), row.getString("failure_code"), row.getBoolean("preview_confirmed")))
@@ -177,7 +180,8 @@ public class ImportRunRepository {
     public Optional<ImportRun> find(UUID organizationId, UUID runId) {
         return jdbc.sql("""
                 SELECT org_id,id,source_id,store_id,dataset_type,status,retry_status,mapping_revision,
-                    validation_revision,preview_digest,reconciliation_run_id,version
+                    validation_revision,preview_digest,reconciliation_run_id,duplicate_of_run_id,
+                    duplicate_semantic_sha256,version
                 FROM stockrescue.data_import_run WHERE org_id=:org AND id=:id
                 """)
                 .param("org", organizationId).param("id", runId)
@@ -186,14 +190,17 @@ public class ImportRunRepository {
                         ImportDataset.valueOf(row.getString("dataset_type")), ImportRunStatus.valueOf(row.getString("status")),
                         row.getString("retry_status") == null ? null : ImportRunStatus.valueOf(row.getString("retry_status")),
                         row.getInt("mapping_revision"), row.getInt("validation_revision"), row.getBytes("preview_digest"),
-                        row.getObject("reconciliation_run_id", UUID.class), row.getLong("version")))
+                        row.getObject("reconciliation_run_id", UUID.class), row.getObject("duplicate_of_run_id", UUID.class),
+                        row.getBytes("duplicate_semantic_sha256"),
+                        row.getLong("version")))
                 .optional();
     }
 
     public Optional<ImportRun> findForUpdate(UUID organizationId, UUID runId) {
         return jdbc.sql("""
                 SELECT org_id,id,source_id,store_id,dataset_type,status,retry_status,mapping_revision,
-                    validation_revision,preview_digest,reconciliation_run_id,version
+                    validation_revision,preview_digest,reconciliation_run_id,duplicate_of_run_id,
+                    duplicate_semantic_sha256,version
                 FROM stockrescue.data_import_run WHERE org_id=:org AND id=:id FOR UPDATE
                 """)
                 .param("org", organizationId).param("id", runId)
@@ -202,7 +209,9 @@ public class ImportRunRepository {
                         ImportDataset.valueOf(row.getString("dataset_type")), ImportRunStatus.valueOf(row.getString("status")),
                         row.getString("retry_status") == null ? null : ImportRunStatus.valueOf(row.getString("retry_status")),
                         row.getInt("mapping_revision"), row.getInt("validation_revision"), row.getBytes("preview_digest"),
-                        row.getObject("reconciliation_run_id", UUID.class), row.getLong("version")))
+                        row.getObject("reconciliation_run_id", UUID.class), row.getObject("duplicate_of_run_id", UUID.class),
+                        row.getBytes("duplicate_semantic_sha256"),
+                        row.getLong("version")))
                 .optional();
     }
 
@@ -215,12 +224,15 @@ public class ImportRunRepository {
         int changed = jdbc.sql("""
                 UPDATE stockrescue.data_import_run SET status=:status,retry_status=:retry,mapping_revision=:mapping,
                     validation_revision=:validation,preview_digest=:preview,reconciliation_run_id=:reconciliation,
+                    duplicate_of_run_id=:duplicateOf,duplicate_semantic_sha256=:duplicateSemantic,
                     warning_count=coalesce(:warnings,warning_count),blocking_count=coalesce(:blocking,blocking_count),version=:nextVersion
                 WHERE org_id=:org AND id=:id AND version=:expectedVersion
                 """)
                 .param("status", next.status().name()).param("retry", next.retryStatus() == null ? null : next.retryStatus().name(), Types.VARCHAR)
                 .param("mapping", next.mappingRevision()).param("validation", next.validationRevision())
                 .param("preview", next.previewDigest(), Types.BINARY).param("reconciliation", next.reconciliationRunId(), Types.OTHER)
+                .param("duplicateOf", next.duplicateOfRunId(), Types.OTHER)
+                .param("duplicateSemantic", next.duplicateSemanticSha256(), Types.BINARY)
                 .param("warnings", warningCount, Types.INTEGER).param("blocking", blockingCount, Types.INTEGER)
                 .param("nextVersion", next.version()).param("org", next.organizationId()).param("id", next.id())
                 .param("expectedVersion", expectedVersion).update();
@@ -234,11 +246,18 @@ public class ImportRunRepository {
 
     public record RunDetail(UUID id, UUID sourceId, UUID storeId, ImportDataset dataset, ImportRunStatus status,
             ImportRunStatus retryStatus, int mappingRevision, int validationRevision, byte[] previewDigest,
-            UUID reconciliationRunId, int sourceRecordCount, String headersJson, String delimiter, long version,
+            UUID reconciliationRunId, UUID duplicateOfRunId, byte[] duplicateSemanticSha256,
+            int sourceRecordCount, String headersJson, String delimiter, long version,
             int warningCount, int blockingCount, java.time.Instant createdAt, java.time.Instant updatedAt, String failureCode,
             boolean previewConfirmed) {
-        public RunDetail { previewDigest = previewDigest == null ? null : previewDigest.clone(); }
+        public RunDetail {
+            previewDigest = previewDigest == null ? null : previewDigest.clone();
+            duplicateSemanticSha256 = duplicateSemanticSha256 == null ? null : duplicateSemanticSha256.clone();
+        }
         @Override public byte[] previewDigest() { return previewDigest == null ? null : previewDigest.clone(); }
+        @Override public byte[] duplicateSemanticSha256() {
+            return duplicateSemanticSha256 == null ? null : duplicateSemanticSha256.clone();
+        }
     }
     public record RunSummary(UUID runId, UUID sourceId, UUID storeId, ImportDataset dataset, ImportRunStatus status,
             long version, int warningCount, int blockingCount, int sourceRecordCount, java.time.Instant createdAt,

@@ -231,7 +231,7 @@ class LotCorrectionTest extends InfrastructureTestBase {
             var competing=workers.submit(() -> correctionFirst
                     ? other.write(corrections(id),correction(0,"2027-05"))
                     : other.write(lot(id)+"/source-evidence",Map.of("requestId",UUID.randomUUID(),"provenance",provenance("concurrent-source"))));
-            await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> assertThat(jdbc.sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%manufacturer_lot%'").query(Long.class).single()).isPositive());
+            await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> assertThat(jdbc.sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE '%manufacturer_lot%' OR query LIKE '%pg_advisory_xact_lock%')").query(Long.class).single()).isPositive());
             release.countDown();
             assertThat(archive.get(15,TimeUnit.SECONDS).statusCode()).isEqualTo(201);
             problem(competing.get(15,TimeUnit.SECONDS),409,"CATALOG_INACTIVE");

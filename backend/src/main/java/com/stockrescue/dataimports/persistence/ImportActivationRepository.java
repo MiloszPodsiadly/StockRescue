@@ -20,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 /** Tenant-qualified persistence for canonical source bindings and durable activation facts. */
 @Repository
 public class ImportActivationRepository {
+    public static final int CUTOVER_COUNT_LINE_BATCH_SIZE = 500;
     private final JdbcTemplate jdbcTemplate;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -84,8 +85,10 @@ public class ImportActivationRepository {
         var current = identity(organization, source, dataset, externalId, true);
         if (current.isPresent()) {
             var existing = current.orElseThrow();
-            if (existing.entityType() != null || existing.canonicalEntityId() != null || existing.latestRevision() == null
-                    || existing.latestRevision() >= 1_000_000) throw conflict();
+            if (existing.entityType() != null || existing.canonicalEntityId() != null || existing.latestRevision() == null) {
+                throw sourceIdentityConflict();
+            }
+            if (existing.latestRevision() >= 1_000_000) throw conflict();
             int provenanceRevision = existing.latestRevision() + 1;
             insertProvenance(organization, existing.id(), source, dataset, run, file, recordNumber,
                     provenanceRevision, mappingRevision, schemaVersion, rawSha256, normalizedSha256);
@@ -102,8 +105,10 @@ public class ImportActivationRepository {
         if (inserted == 0) {
             var raced = identity(organization, source, dataset, externalId, true)
                     .orElseThrow(() -> new IllegalStateException("Observation identity conflict disappeared"));
-            if (raced.entityType() != null || raced.canonicalEntityId() != null || raced.latestRevision() == null
-                    || raced.latestRevision() >= 1_000_000) throw conflict();
+            if (raced.entityType() != null || raced.canonicalEntityId() != null || raced.latestRevision() == null) {
+                throw sourceIdentityConflict();
+            }
+            if (raced.latestRevision() >= 1_000_000) throw conflict();
             int provenanceRevision = raced.latestRevision() + 1;
             insertProvenance(organization, raced.id(), source, dataset, run, file, recordNumber,
                     provenanceRevision, mappingRevision, schemaVersion, rawSha256, normalizedSha256);
@@ -129,31 +134,76 @@ public class ImportActivationRepository {
 
     public Optional<StoredOutcome> outcome(UUID organization, UUID run) {
         return jdbc.sql("""
-                SELECT preview_digest,outcome::text AS outcome_json,activated_at,audit_entry_id
+                SELECT preview_digest,manifest_id,expected_run_version,count_manifest_id,approval_id,
+                    outcome::text AS outcome_json,activated_at,audit_entry_id
                 FROM stockrescue.data_import_activation_outcome WHERE org_id=:org AND run_id=:run
                 """).param("org", organization).param("run", run)
-                .query((row, index) -> new StoredOutcome(row.getBytes("preview_digest"), row.getString("outcome_json"),
-                        row.getTimestamp("activated_at").toInstant(), row.getObject("audit_entry_id", UUID.class))).optional();
+                .query((row, index) -> new StoredOutcome(row.getBytes("preview_digest"),
+                        row.getObject("manifest_id", UUID.class), row.getLong("expected_run_version"),
+                        row.getObject("count_manifest_id", UUID.class), row.getObject("approval_id", UUID.class),
+                        row.getString("outcome_json"), row.getTimestamp("activated_at").toInstant(),
+                        row.getObject("audit_entry_id", UUID.class))).optional();
     }
 
-    public void insertOutcome(UUID organization, UUID run, UUID store, byte[] previewDigest, Map<String, ?> outcome,
+    /** Serializes equivalent activations across different runs with one tenant/source/scope claim. */
+    public UUID claimSemanticActivation(UUID organization, UUID source, ImportDataset dataset, UUID store,
+            byte[] semanticSha256, UUID run) {
+        if (semanticSha256 == null || semanticSha256.length != 32) {
+            throw new IllegalArgumentException("Semantic identity must be SHA-256");
+        }
+        int inserted = jdbc.sql("""
+                INSERT INTO stockrescue.data_import_semantic_activation
+                    (org_id,source_id,dataset_type,store_id,semantic_sha256,run_id)
+                VALUES (:org,:source,:dataset,:store,:semantic,:run)
+                ON CONFLICT DO NOTHING
+                """).param("org", organization).param("source", source).param("dataset", dataset.name())
+                .param("store", store, Types.OTHER).param("semantic", semanticSha256, Types.BINARY)
+                .param("run", run).update();
+        if (inserted == 1) return run;
+        return jdbc.sql("""
+                SELECT run_id FROM stockrescue.data_import_semantic_activation
+                WHERE org_id=:org AND source_id=:source AND dataset_type=:dataset
+                    AND store_id IS NOT DISTINCT FROM :store AND semantic_sha256=:semantic
+                """).param("org", organization).param("source", source).param("dataset", dataset.name())
+                .param("store", store, Types.OTHER).param("semantic", semanticSha256, Types.BINARY)
+                .query(UUID.class).optional().orElseThrow(() ->
+                        new IllegalStateException("Semantic activation claim conflict had no matching scope"));
+    }
+
+    public Optional<byte[]> semanticSha256(UUID organization, UUID run) {
+        return jdbc.sql("""
+                SELECT semantic_sha256 FROM stockrescue.data_import_semantic_activation
+                WHERE org_id=:org AND run_id=:run
+                """).param("org", organization).param("run", run)
+                .query((row, index) -> row.getBytes("semantic_sha256")).optional();
+    }
+
+    public void insertOutcome(UUID organization, UUID run, UUID store, UUID manifest, long expectedRunVersion,
+            byte[] previewDigest, Map<String, ?> outcome,
             UUID auditEntry, UUID membership, UUID actor) {
         jdbc.sql("""
-                INSERT INTO stockrescue.data_import_activation_outcome(org_id,run_id,store_id,approval_id,preview_digest,
-                    scope_digest,outcome,audit_entry_id,activated_by_membership_id,activated_by_user_id)
-                VALUES (:org,:run,:store,NULL,:preview,NULL,CAST(:outcome AS jsonb),:audit,:membership,:actor)
+                INSERT INTO stockrescue.data_import_activation_outcome(org_id,run_id,store_id,approval_id,manifest_id,
+                    expected_run_version,count_manifest_id,preview_digest,scope_digest,outcome,audit_entry_id,
+                    activated_by_membership_id,activated_by_user_id)
+                VALUES (:org,:run,:store,NULL,:manifest,:expectedVersion,NULL,:preview,NULL,
+                    CAST(:outcome AS jsonb),:audit,:membership,:actor)
                 """).param("org", organization).param("run", run).param("store", store, Types.OTHER)
+                .param("manifest",manifest).param("expectedVersion",expectedRunVersion)
                 .param("preview", previewDigest, Types.BINARY).param("outcome", json.writeValueAsString(outcome))
                 .param("audit", auditEntry).param("membership", membership).param("actor", actor).update();
     }
 
-    public void insertOpeningOutcome(UUID organization, UUID run, UUID store, UUID approval, byte[] previewDigest,
-            byte[] scopeDigest, Map<String, ?> outcome, UUID auditEntry, UUID membership, UUID actor) {
+    public void insertOpeningOutcome(UUID organization, UUID run, UUID store, UUID manifest, long expectedRunVersion,
+            UUID countManifest, UUID approval, byte[] previewDigest, byte[] scopeDigest, Map<String, ?> outcome,
+            UUID auditEntry, UUID membership, UUID actor) {
         jdbc.sql("""
-                INSERT INTO stockrescue.data_import_activation_outcome(org_id,run_id,store_id,approval_id,preview_digest,
-                    scope_digest,outcome,audit_entry_id,activated_by_membership_id,activated_by_user_id)
-                VALUES (:org,:run,:store,:approval,:preview,:scope,CAST(:outcome AS jsonb),:audit,:membership,:actor)
+                INSERT INTO stockrescue.data_import_activation_outcome(org_id,run_id,store_id,approval_id,manifest_id,
+                    expected_run_version,count_manifest_id,preview_digest,scope_digest,outcome,audit_entry_id,
+                    activated_by_membership_id,activated_by_user_id)
+                VALUES (:org,:run,:store,:approval,:manifest,:expectedVersion,:countManifest,:preview,:scope,
+                    CAST(:outcome AS jsonb),:audit,:membership,:actor)
                 """).param("org", organization).param("run", run).param("store", store).param("approval", approval)
+                .param("manifest",manifest).param("expectedVersion",expectedRunVersion).param("countManifest",countManifest)
                 .param("preview", previewDigest, Types.BINARY).param("scope", scopeDigest, Types.BINARY)
                 .param("outcome", json.writeValueAsString(outcome)).param("audit", auditEntry)
                 .param("membership", membership).param("actor", actor).update();
@@ -188,7 +238,8 @@ public class ImportActivationRepository {
 
     public void insertCutoverCountLines(UUID organization, UUID run, UUID store, UUID activation,
             UUID movementId, java.util.List<CutoverCountLine> lines) {
-        if(lines==null || lines.isEmpty() || lines.size()>500) throw new IllegalArgumentException("Invalid cutover count page");
+        if(lines==null || lines.isEmpty() || lines.size()>CUTOVER_COUNT_LINE_BATCH_SIZE)
+            throw new IllegalArgumentException("Invalid cutover count page");
         jdbcTemplate.batchUpdate("""
                 INSERT INTO stockrescue.data_import_cutover_count_line(org_id,store_id,activation_id,run_id,file_id,
                     scan_generation,record_number,position_id,location_id,product_id,lot_id,movement_id,
@@ -243,7 +294,7 @@ public class ImportActivationRepository {
                 || current.normalizedSha256() == null
                 || !current.entityType().equals(entityType) || !current.canonicalEntityId().equals(entityId)
                 || !java.security.MessageDigest.isEqual(current.normalizedSha256(), normalizedSha256)) {
-            throw conflict();
+            throw sourceIdentityConflict();
         }
         return new IdentityClaim(current.id(), false);
     }
@@ -253,11 +304,17 @@ public class ImportActivationRepository {
                 com.stockrescue.dataimports.application.ImportFailure.Kind.CONFLICT);
     }
 
+    private static com.stockrescue.dataimports.application.ImportFailure sourceIdentityConflict() {
+        return new com.stockrescue.dataimports.application.ImportFailure(
+                com.stockrescue.dataimports.application.ImportFailure.Kind.SOURCE_IDENTITY_CONFLICT);
+    }
+
     public record IdentityClaim(UUID identityId, boolean created, int provenanceRevision) {
         public IdentityClaim(UUID identityId, boolean created) { this(identityId, created, 0); }
     }
     private record BoundIdentity(UUID id, String entityType, UUID canonicalEntityId, Integer latestRevision, byte[] normalizedSha256) { }
-    public record StoredOutcome(byte[] previewDigest, String outcomeJson, Instant activatedAt, UUID auditEntryId) {
+    public record StoredOutcome(byte[] previewDigest, UUID manifestId, long expectedRunVersion,
+            UUID countManifestId, UUID approvalId, String outcomeJson, Instant activatedAt, UUID auditEntryId) {
         public StoredOutcome { previewDigest = previewDigest.clone(); }
         @Override public byte[] previewDigest() { return previewDigest.clone(); }
     }

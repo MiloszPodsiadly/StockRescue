@@ -299,18 +299,28 @@ public class DataImportController {
         return cutover.approve(actor(actor), organizationId, runId, request);
     }
 
-    @PostMapping("/runs/{runId}/activate")
+    @PostMapping(value = "/runs/{runId}/activate", consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "activateDataImportRun", summary = "Atomically activate one exact, confirmed store, catalog, lot or historical observation preview")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "Reviewed import activated", content = @Content(schema = @Schema(implementation = ImportActivationService.ActivationResult.class))),
-            @ApiResponse(responseCode = "200", description = "Previously activated result returned without duplicate effects", content = @Content(schema = @Schema(implementation = ImportActivationService.ActivationResult.class))),
+            @ApiResponse(responseCode = "200", description = "Exact activation replay or equivalent prior activation returned without duplicate effects", content = @Content(schema = @Schema(implementation = ImportActivationService.ActivationResult.class))),
             @ApiResponse(responseCode = "409", description = "Preview, permission, identity or canonical state changed", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ApiProblem.class))),
             @ApiResponse(responseCode = "422", description = "Reviewed run exceeds the atomic activation bound", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ApiProblem.class)))
     })
     public ResponseEntity<ImportActivationService.ActivationResult> activate(Authentication actor,
+            @PathVariable UUID organizationId, @PathVariable UUID runId,
+            @Valid @RequestBody ImportActivationService.ActivateImportRequest request) {
+        var result = activation.activate(actor(actor), organizationId, runId, request);
+        return ResponseEntity.status(result.idempotentReplay() || result.status() == com.stockrescue.dataimports.domain.ImportRunStatus.DUPLICATE
+                ? HttpStatus.OK : HttpStatus.CREATED).body(result);
+    }
+
+    @GetMapping("/runs/{runId}/activation-outcome")
+    @Operation(operationId = "getDataImportActivationOutcome", summary = "Read the durable outcome of an already committed import with current read authorization")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ImportActivationService.ActivationResult.class)))
+    public ImportActivationService.ActivationResult activationOutcome(Authentication actor,
             @PathVariable UUID organizationId, @PathVariable UUID runId) {
-        var result = activation.activate(actor(actor), organizationId, runId);
-        return ResponseEntity.status(result.idempotentReplay() ? HttpStatus.OK : HttpStatus.CREATED).body(result);
+        return activation.recoverOutcome(actor(actor), organizationId, runId);
     }
 
     private static byte[] readBounded(HttpServletRequest request, int maximum) throws IOException {

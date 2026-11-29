@@ -93,6 +93,23 @@ class ImportProcessingContractTest {
     }
 
     @Test
+    void lotImportIdentityIncludesManufacturerAndUsesCollisionSafeSourceKeys() {
+        var first=Map.of("sku","SKU:LOT","manufacturer_lot","A","manufacturer_identity_key","registry:maker-a");
+        var second=Map.of("sku","SKU:LOT","manufacturer_lot","A","manufacturer_identity_key","registry:maker-b");
+        assertThat(ImportProcessingService.logicalIdentity(ImportDataset.LOTS,first,Map.of()))
+                .isNotEqualTo(ImportProcessingService.logicalIdentity(ImportDataset.LOTS,second,Map.of()));
+        assertThat(ImportActivationService.externalId(ImportDataset.LOTS,first))
+                .isNotEqualTo(ImportActivationService.externalId(ImportDataset.LOTS,second));
+        assertThat(ImportActivationService.externalId(ImportDataset.LOTS,first))
+                .isEqualTo(ImportActivationService.externalId(ImportDataset.LOTS,first));
+
+        var delimiterCollisionA=Map.of("sku","SKU:LOT","manufacturer_lot","A","manufacturer_identity_key","registry:maker");
+        var delimiterCollisionB=Map.of("sku","SKU","manufacturer_lot","LOT:A","manufacturer_identity_key","registry:maker");
+        assertThat(ImportActivationService.externalId(ImportDataset.LOTS,delimiterCollisionA))
+                .isNotEqualTo(ImportActivationService.externalId(ImportDataset.LOTS,delimiterCollisionB));
+    }
+
+    @Test
     void safeCsvNeutralizesFormulaPrefixesAfterWhitespaceAndControlCharacters() {
         assertThat(ImportProcessingService.csv("=1+1")).isEqualTo("\"'=1+1\"");
         assertThat(ImportProcessingService.csv("\t =1+1")).isEqualTo("\"'\t =1+1\"");

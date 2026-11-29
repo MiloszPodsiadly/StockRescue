@@ -170,6 +170,10 @@ file digest separately from a normalized fingerprint of canonical row meaning.
 Remapping invalidates prior validation and preview evidence; confirmation binds
 the exact current preview and acknowledged warnings.
 
+Successful activations claim a tenant/source/dataset/store-scoped semantic
+fingerprint. Equivalent runs retain a durable `DUPLICATE` link to the original
+outcome and do not create another business write or activation event.
+
 Store, product and lot activation uses the owning domain services in one database
 transaction, with immutable source-to-canonical bindings, provenance, audit and
 an `ImportActivated` outbox event. Imported products and lots retain the existing
@@ -200,6 +204,8 @@ are in the [data import runbook](data-import-runbook.md).
 
 A stock position identifies one organization, store, storage location, product and
 manufacturer lot. Composite foreign keys keep those identities consistent. An
+imported lot is resolved by product, manufacturer identity and lot code; a
+code-only reference is accepted only when it identifies one canonical lot.
 uninitialized position carries no assertion about physical stock; an initialized
 zero is distinct. Quantities use integer pieces and explicit overflow checks.
 

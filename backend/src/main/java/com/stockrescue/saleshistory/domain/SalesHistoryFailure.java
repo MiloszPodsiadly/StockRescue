@@ -11,5 +11,5 @@ public final class SalesHistoryFailure extends RuntimeException {
 
     public Kind kind() { return kind; }
 
-    public enum Kind { INVALID_INPUT, CONFLICT }
+    public enum Kind { INVALID_INPUT, CONFLICT, STALE_REFERENCE, DATE_NOT_CLOSED, SOURCE_IDENTITY_CONFLICT }
 }

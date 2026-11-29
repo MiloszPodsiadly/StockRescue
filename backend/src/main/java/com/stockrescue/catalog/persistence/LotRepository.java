@@ -88,6 +88,34 @@ public class LotRepository {
                 """).param("org", org).param("product", product).param("lotCode", lotCode)
                 .query((row,index) -> lot(row)).list();
     }
+    public List<ManufacturerLot> findByProductAndIdentity(UUID org, UUID product, String lotCode, String manufacturerIdentityKey) {
+        var query = manufacturerIdentityKey == null
+                ? jdbc.sql("""
+                    SELECT * FROM stockrescue.manufacturer_lot
+                    WHERE org_id=:org AND product_id=:product AND lot_code=:lotCode
+                    ORDER BY id LIMIT 2
+                    """).param("org", org).param("product", product).param("lotCode", lotCode)
+                : jdbc.sql("""
+                    SELECT * FROM stockrescue.manufacturer_lot
+                    WHERE org_id=:org AND product_id=:product AND lot_code=:lotCode
+                      AND manufacturer_identity_key=:manufacturerIdentityKey
+                    ORDER BY id LIMIT 2
+                    """).param("org", org).param("product", product).param("lotCode", lotCode)
+                        .param("manufacturerIdentityKey", manufacturerIdentityKey);
+        return query.query((row,index) -> lot(row)).list();
+    }
+    public List<ManufacturerLot> findByProductAndIdentityForUpdate(UUID org, UUID product, String lotCode,
+            String manufacturerIdentityKey) {
+        if (manufacturerIdentityKey == null) return findByProductAndCodeForUpdate(org, product, lotCode);
+        return jdbc.sql("""
+                SELECT * FROM stockrescue.manufacturer_lot
+                WHERE org_id=:org AND product_id=:product AND lot_code=:lotCode
+                  AND manufacturer_identity_key=:manufacturerIdentityKey
+                ORDER BY id LIMIT 2 FOR UPDATE
+                """).param("org", org).param("product", product).param("lotCode", lotCode)
+                .param("manufacturerIdentityKey", manufacturerIdentityKey)
+                .query((row,index) -> lot(row)).list();
+    }
     public Optional<ManufacturerLot> detail(UUID org,UUID id) { return detail(org,id,false); }
     public Optional<ManufacturerLot> lockForSourceRegistration(UUID org,UUID id) { return detail(org,id,true); }
     public Optional<ManufacturerLot> lockForCorrection(UUID org,UUID id) {

@@ -33,7 +33,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class InventoryOutboxRelay {
     private static final Duration ACK_TIMEOUT=Duration.ofSeconds(11);
-    private static final int MAX_IN_FLIGHT=5;
+    private static final int MAX_IN_FLIGHT=25;
     private static final int OUTBOX_QUEUES=5;
 
     private final InventoryOutboxRepository outbox;

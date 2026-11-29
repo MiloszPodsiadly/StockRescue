@@ -59,7 +59,7 @@ public class InventoryService implements InventoryOpeningPort {
     /** Kept in sync with the public receipt-document schema's maxItems bound. */
     public static final int MAX_RECEIPT_DOCUMENT_LINES=50;
     public static final int MAX_TRANSFER_LINES=50;
-    public static final int MAX_OPENING_BALANCE_LINES=500;
+    public static final int MAX_OPENING_BALANCE_LINES=2_000;
     private static final Duration OPENING_COUNT_MAX_AGE=Duration.ofHours(24);
     public record Page<T>(List<T> items,boolean hasMore) { public Page { items=List.copyOf(items); } }
     private record NormalizedReceiptLine(String documentLineReference,PositionReference position,long quantity,long expectedVersion) { }
@@ -154,8 +154,9 @@ public class InventoryService implements InventoryOpeningPort {
         for(var productId:lines.stream().map(OpeningBalanceLine::productId).distinct().sorted().toList())
             safety.lockOpeningPolicyScope(org,productId);
 
+        var safetySession=safety.openingSession(actor,org,store);
         for(var line:lines) {
-            var evaluation=safety.evaluate(actor,org,line.lotId(),store,null,line.locationId(),FoodSafetyEvaluation.Operation.SALE);
+            var evaluation=safety.evaluateOpening(safetySession,line.lotId(),line.locationId(),FoodSafetyEvaluation.Operation.SALE);
             boolean current= evaluation.storeVersion()==line.storeVersion()
                     && evaluation.productVersion()==line.productVersion() && evaluation.lotVersion()==line.lotVersion()
                     && evaluation.locationVersion()!=null && evaluation.locationVersion()==line.locationVersion()
@@ -166,15 +167,15 @@ public class InventoryService implements InventoryOpeningPort {
                     && evaluation.operatorClassificationConfirmation().productVersion()==line.classificationProductVersion();
             if(!current || line.quantity()>0 && evaluation.decision()!=FoodSafetyEvaluation.Decision.ALLOWED)
                 throw failure(Kind.CONFLICT);
-            if(inventory.positionByIdentity(org,store,line.locationId(),line.lotId()).isPresent())
-                throw failure(Kind.CONFLICT);
         }
 
         var positions=new ArrayList<OpeningBalancePosition>(lines.size());
-        var created=new ArrayList<StockPosition>(lines.size());
-        for(var line:lines) {
-            var position=inventory.createPosition(UUID.randomUUID(),org,store,line.locationId(),line.productId(),line.lotId());
-            created.add(position);
+        var requestedPositions=lines.stream().map(line->new InventoryRepository.OpeningPositionInput(UUID.randomUUID(),
+                line.locationId(),line.productId(),line.lotId())).toList();
+        var created=inventory.createOpeningPositions(org,store,requestedPositions);
+        for(int index=0;index<lines.size();index++) {
+            var line=lines.get(index);
+            var position=created.get(index);
             positions.add(new OpeningBalancePosition(position.id(),line.locationId(),line.productId(),line.lotId(),
                     line.quantity(),1,new StockBuckets(line.quantity(),0,0,0)));
         }
@@ -185,10 +186,7 @@ public class InventoryService implements InventoryOpeningPort {
         if(!inventory.recordCommand(command)) throw failure(Kind.IDEMPOTENCY_CONFLICT);
         inventory.recordMovement(movementId,command,"Post approved physical opening balance",
                 "opening-cutover:"+request.importRunId());
-        for(int index=0;index<lines.size();index++) {
-            var line=lines.get(index);var position=created.get(index);
-            inventory.postLine(org,store,movementId,position.id(),0,new Delta(line.quantity(),0,0,0),Trust.UNVERIFIED);
-        }
+        inventory.postOpeningLines(org,store,movementId,created,lines.stream().map(OpeningBalanceLine::quantity).toList());
         audit.securityChange(actor,org,"opening-cutover",request.importRunId(),"STOCK_OPENING_BALANCE_POSTED",
                 Map.of("commandId",commandId,"movementId",movementId,"manifestId",request.manifestId(),
                         "approvalId",request.approvalId(),"previewSha256",HexFormat.of().formatHex(request.previewDigest()),

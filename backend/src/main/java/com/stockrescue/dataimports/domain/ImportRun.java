@@ -9,7 +9,8 @@ import java.util.UUID;
  */
 public record ImportRun(UUID organizationId, UUID id, UUID sourceId, UUID storeId, ImportDataset dataset,
         ImportRunStatus status, ImportRunStatus retryStatus, int mappingRevision, int validationRevision,
-        byte[] previewDigest, UUID reconciliationRunId, long version) {
+        byte[] previewDigest, UUID reconciliationRunId, UUID duplicateOfRunId, byte[] duplicateSemanticSha256,
+        long version) {
 
     public ImportRun {
         if (organizationId == null || id == null || sourceId == null || dataset == null || status == null
@@ -22,10 +23,17 @@ public record ImportRun(UUID organizationId, UUID id, UUID sourceId, UUID storeI
                 || retryStatus == ImportRunStatus.FAILED_RECOVERABLE || retryStatus == ImportRunStatus.FAILED_TERMINAL
                 || retryStatus == ImportRunStatus.ABORTED || retryStatus == ImportRunStatus.REJECTED
                 || retryStatus == ImportRunStatus.COMMITTED || retryStatus == ImportRunStatus.RECONCILED
+                || retryStatus == ImportRunStatus.DUPLICATE
+                || (status == ImportRunStatus.DUPLICATE) != (duplicateOfRunId != null
+                        && duplicateSemanticSha256 != null && duplicateSemanticSha256.length == 32)
+                || duplicateOfRunId == null && duplicateSemanticSha256 != null
+                || duplicateSemanticSha256 != null && duplicateSemanticSha256.length != 32
+                || duplicateOfRunId != null && duplicateOfRunId.equals(id)
                 || (requiresPreview(status) && (previewDigest == null || mappingRevision == 0))) {
             throw new IllegalArgumentException("Invalid import run state");
         }
         previewDigest = previewDigest == null ? null : previewDigest.clone();
+        duplicateSemanticSha256 = duplicateSemanticSha256 == null ? null : duplicateSemanticSha256.clone();
     }
 
     @Override
@@ -33,10 +41,15 @@ public record ImportRun(UUID organizationId, UUID id, UUID sourceId, UUID storeI
         return previewDigest == null ? null : previewDigest.clone();
     }
 
+    @Override
+    public byte[] duplicateSemanticSha256() {
+        return duplicateSemanticSha256 == null ? null : duplicateSemanticSha256.clone();
+    }
+
     public static ImportRun uploaded(UUID organizationId, UUID id, UUID sourceId, UUID storeId,
             ImportDataset dataset) {
         return new ImportRun(organizationId, id, sourceId, storeId, dataset, ImportRunStatus.UPLOADED,
-                null, 0, 0, null, null, 0);
+                null, 0, 0, null, null, null, null, 0);
     }
 
     public ImportRun scanned() {
@@ -93,6 +106,14 @@ public record ImportRun(UUID organizationId, UUID id, UUID sourceId, UUID storeI
         return next(ImportRunStatus.RECONCILED, null, mappingRevision, validationRevision, previewDigest, reconciliationId);
     }
 
+    public ImportRun duplicateOf(UUID originalRunId, byte[] semanticSha256) {
+        require(status == ImportRunStatus.READY_TO_COMMIT && originalRunId != null && !id.equals(originalRunId)
+                && semanticSha256 != null && semanticSha256.length == 32);
+        return new ImportRun(organizationId, id, sourceId, storeId, dataset, ImportRunStatus.DUPLICATE,
+                null, mappingRevision, validationRevision, previewDigest, null, originalRunId, semanticSha256,
+                Math.incrementExact(version));
+    }
+
     public ImportRun recoverableFailure() {
         require(!status.terminal() && status != ImportRunStatus.FAILED_RECOVERABLE
                 && status != ImportRunStatus.FAILED_TERMINAL && status != ImportRunStatus.ABORTED);
@@ -120,13 +141,13 @@ public record ImportRun(UUID organizationId, UUID id, UUID sourceId, UUID storeI
             int nextValidationRevision, byte[] nextPreviewDigest, UUID nextReconciliationRunId) {
         return new ImportRun(organizationId, id, sourceId, storeId, dataset, nextStatus, nextRetryStatus,
                 nextMappingRevision, nextValidationRevision, nextPreviewDigest, nextReconciliationRunId,
-                Math.incrementExact(version));
+                duplicateOfRunId, duplicateSemanticSha256, Math.incrementExact(version));
     }
 
     private static boolean requiresPreview(ImportRunStatus value) {
         return value == ImportRunStatus.PREVIEWED || value == ImportRunStatus.READY_TO_COMMIT
                 || value == ImportRunStatus.COMMITTING || value == ImportRunStatus.COMMITTED
-                || value == ImportRunStatus.RECONCILED;
+                || value == ImportRunStatus.RECONCILED || value == ImportRunStatus.DUPLICATE;
     }
 
     private static boolean sameDigest(byte[] left, byte[] right) {

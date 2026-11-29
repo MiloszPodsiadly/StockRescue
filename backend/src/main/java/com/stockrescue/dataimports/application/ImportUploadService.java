@@ -21,10 +21,12 @@ import com.stockrescue.dataimports.domain.ImportDataset;
 import com.stockrescue.dataimports.domain.ImportRun;
 import com.stockrescue.dataimports.domain.ImportRunStatus;
 import com.stockrescue.dataimports.persistence.ImportRunRepository;
+import com.stockrescue.dataimports.persistence.ImportProcessingRepository;
 import com.stockrescue.dataimports.persistence.ImportRunRepository.RunSummary;
 import com.stockrescue.dataimports.persistence.ImportSourceRepository;
 import com.stockrescue.dataimports.persistence.ImportStagingRepository;
 import com.stockrescue.dataimports.persistence.ImportStagingRepository.StagedRow;
+import com.stockrescue.dataimports.persistence.ImportStagingRepository.StagedRowView;
 import com.stockrescue.platform.audit.AuditWriter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -42,6 +44,9 @@ public class ImportUploadService {
     private final ImportSourceRepository sources;
     private final ImportRunRepository runs;
     private final ImportStagingRepository staging;
+    private final ImportProcessingRepository processing;
+    private final ImportCapacityPolicy capacity;
+    private final ImportRunActionPolicy actions;
     private final AuditWriter audit;
     private final CsvImportParser parser;
     private final DataImportMetrics metrics;
@@ -49,12 +54,16 @@ public class ImportUploadService {
     private final int uploadLimit;
 
     public ImportUploadService(AccessPolicy access, ImportSourceRepository sources, ImportRunRepository runs,
-            ImportStagingRepository staging, AuditWriter audit, CsvImportParser parser, DataImportMetrics metrics, ObjectMapper json,
+            ImportStagingRepository staging, ImportProcessingRepository processing, ImportCapacityPolicy capacity, AuditWriter audit,
+            ImportRunActionPolicy actions, CsvImportParser parser, DataImportMetrics metrics, ObjectMapper json,
             @Value("${stockrescue.data-import.upload.max-bytes:20971520}") int configuredUploadLimit) {
         this.access = access;
         this.sources = sources;
         this.runs = runs;
         this.staging = staging;
+        this.processing = processing;
+        this.capacity = capacity;
+        this.actions = actions;
         this.audit = audit;
         this.parser = parser;
         this.metrics = metrics;
@@ -68,6 +77,7 @@ public class ImportUploadService {
     public void authorizeUpload(UUID actor, UUID organizationId, UUID sourceId, ImportDataset dataset, UUID storeId) {
         var source = authorize(actor, organizationId, sourceId, dataset, storeId, false);
         validateSourceScope(source, storeId);
+        actions.requireUpload(actor, organizationId, dataset, storeId);
     }
 
     @Transactional(timeout = 90)
@@ -83,6 +93,7 @@ public class ImportUploadService {
         validateFilename(filename);
         if (delimiter != ',' && delimiter != ';') throw new ImportFailure(ImportFailure.Kind.INVALID_INPUT);
         var member = authorizeMembership(actor, organizationId, dataset, storeId, true);
+        actions.requireUpload(actor, organizationId, dataset, storeId);
         var source = sources.find(organizationId, sourceId).orElseThrow(OrganizationUnavailableException::new);
         validateSourceScope(source, storeId);
 
@@ -96,7 +107,7 @@ public class ImportUploadService {
                 throw new ImportFailure(ImportFailure.Kind.CONFLICT);
             }
             metrics.replayed(DataImportMetrics.RecoveryOperation.UPLOAD);
-            return new UploadResult(detail(organizationId, previous.orElseThrow().runId(), false), true);
+            return new UploadResult(detail(actor, organizationId, previous.orElseThrow().runId(), false), true);
         }
 
         var usage = staging.lockOrganizationStorage(organizationId);
@@ -105,6 +116,7 @@ public class ImportUploadService {
         }
 
         var structuralScan = parseTimed(content, delimiter, processingDeadline, (record, line, values) -> { });
+        capacity.requireWithinLimit(dataset, structuralScan.recordCount());
         UUID runId = UUID.randomUUID();
         UUID fileId = UUID.randomUUID();
         var run = ImportRun.uploaded(organizationId, runId, sourceId, storeId, dataset);
@@ -130,7 +142,7 @@ public class ImportUploadService {
         });
         if (!parsedAgain.equals(structuralScan)) throw new IllegalStateException("CSV structural scan changed during atomic upload");
         if (!page.isEmpty()) insertPage(organizationId, runId, fileId, page, stagedBytes[0]);
-        return new UploadResult(detail(organizationId, runId, true), false);
+        return new UploadResult(detail(actor, organizationId, runId, true), false);
     }
 
     private CsvImportParser.ScanResult parseTimed(byte[] content, char delimiter, long deadline,
@@ -153,8 +165,11 @@ public class ImportUploadService {
         }
         var run = runs.detail(organizationId, runId).orElseThrow(OrganizationUnavailableException::new);
         authorize(actor, organizationId, run.sourceId(), run.dataset(), run.storeId(), false);
-        var full = detail(organizationId, runId, false);
-        var rows = staging.pageAfter(organizationId, runId, afterRecordNumber, limit + 1);
+        var allowedActions = actions.allowed(actor, organizationId, runId);
+        var full = detail(actor, organizationId, runId, false);
+        var canReadRows = allowedActions.contains(ImportRunActionPolicy.Action.READ_RAW_ROWS);
+        List<StagedRowView> rows = canReadRows
+                ? staging.pageAfter(organizationId, runId, afterRecordNumber, limit + 1) : List.of();
         var visible = rows.stream().limit(limit).map(row -> new StagedRowResponse(row.recordNumber(),
                 row.rawValuesJson() == null ? Map.of() : json.readValue(row.rawValuesJson(), new TypeReference<Map<String, String>>() { }),
                 java.util.HexFormat.of().formatHex(row.rawValuesSha256()))).toList();
@@ -164,7 +179,8 @@ public class ImportUploadService {
                 full.createdAt(), full.updatedAt(), full.fileName(), full.fileSize(), full.fileRetained(),
                 full.headers(), full.delimiter(), full.sourceRecordCount(), visible, rows.size() > limit,
                 rows.size() > limit ? next : null, full.failureCode(), full.mappingRevision(), full.validationRevision(),
-                full.previewSha256(), full.reconciliationRunId(), full.retryStatus(), full.previewConfirmed());
+                full.previewSha256(), full.reconciliationRunId(), full.retryStatus(), full.previewConfirmed(),
+                full.previewManifestId(), full.countManifestId(), full.approvalId(), full.duplicateOfRunId(), allowedActions);
     }
 
     @Transactional(readOnly = true)
@@ -192,14 +208,31 @@ public class ImportUploadService {
         return stagedBytes + pageBytes;
     }
 
-    private RunView detail(UUID organizationId, UUID runId, boolean includeRows) {
+    private RunView detail(UUID actor, UUID organizationId, UUID runId, boolean includeRows) {
         var run = runs.detail(organizationId, runId).orElseThrow(OrganizationUnavailableException::new);
         var file = staging.file(organizationId, runId).orElseThrow(OrganizationUnavailableException::new);
         List<String> headers = json.readValue(run.headersJson(), new TypeReference<List<String>>() { });
-        var samples = includeRows ? staging.pageAfter(organizationId, runId, 0, 100).stream()
+        var allowedActions = actions.allowed(actor, organizationId, runId);
+        var samples = includeRows && allowedActions.contains(ImportRunActionPolicy.Action.READ_RAW_ROWS)
+                ? staging.pageAfter(organizationId, runId, 0, 100).stream()
                 .map(row -> new StagedRowResponse(row.recordNumber(), row.rawValuesJson() == null ? Map.of()
                         : json.readValue(row.rawValuesJson(), new TypeReference<Map<String, String>>() { }),
                         java.util.HexFormat.of().formatHex(row.rawValuesSha256()))).toList() : List.<StagedRowResponse>of();
+        UUID previewManifestId = null;
+        UUID countManifestId = null;
+        UUID approvalId = null;
+        if (run.previewDigest() != null) {
+            var manifest = processing.preview(organizationId, runId, run.previewDigest()).orElse(null);
+            if (manifest != null) {
+                previewManifestId = manifest.id();
+                if (run.dataset() == ImportDataset.OPENING_STOCK) {
+                    var count = processing.openingManifest(organizationId, runId, run.previewDigest()).orElse(null);
+                    var approval = processing.cutoverApproval(organizationId, runId, run.previewDigest()).orElse(null);
+                    countManifestId = count == null ? null : count.id();
+                    approvalId = approval == null ? null : approval.id();
+                }
+            }
+        }
         return new RunView(run.id(), run.sourceId(), run.dataset(), run.storeId(), run.status(), run.version(),
                 run.warningCount(), run.blockingCount(), run.createdAt(),
                 run.updatedAt(), file.filename(), file.byteSize(), file.retained(), headers,
@@ -207,7 +240,8 @@ public class ImportUploadService {
                 includeRows && run.sourceRecordCount() > samples.size(), includeRows && run.sourceRecordCount() > samples.size()
                         ? samples.getLast().recordNumber() : null, run.failureCode(), run.mappingRevision(),
                 run.validationRevision(), run.previewDigest() == null ? null : java.util.HexFormat.of().formatHex(run.previewDigest()),
-                run.reconciliationRunId(), run.retryStatus(), run.previewConfirmed());
+                run.reconciliationRunId(), run.retryStatus(), run.previewConfirmed(), previewManifestId,
+                countManifestId, approvalId, run.duplicateOfRunId(), allowedActions);
     }
 
     private DataImportSource authorize(UUID actor, UUID organizationId, UUID sourceId, ImportDataset dataset,
@@ -286,8 +320,10 @@ public class ImportUploadService {
             Character delimiter, int sourceRecordCount, List<StagedRowResponse> rows, boolean hasMore,
             Integer nextAfterRecordNumber, String failureCode, int mappingRevision, int validationRevision,
             String previewSha256, UUID reconciliationRunId,
-            com.stockrescue.dataimports.domain.ImportRunStatus retryStatus, boolean previewConfirmed) {
-        public RunView { headers = List.copyOf(headers); rows = List.copyOf(rows); }
+            com.stockrescue.dataimports.domain.ImportRunStatus retryStatus, boolean previewConfirmed,
+            UUID previewManifestId, UUID countManifestId, UUID approvalId, UUID duplicateOfRunId,
+            List<ImportRunActionPolicy.Action> allowedActions) {
+        public RunView { headers = List.copyOf(headers); rows = List.copyOf(rows); allowedActions = List.copyOf(allowedActions); }
     }
     public record StagedRowResponse(int recordNumber, Map<String, String> values, String valuesSha256) {
         public StagedRowResponse { values = Map.copyOf(values); }

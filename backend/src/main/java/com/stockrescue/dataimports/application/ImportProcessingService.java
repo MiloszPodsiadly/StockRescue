@@ -71,6 +71,8 @@ public class ImportProcessingService {
     private final ProductService products;
     private final LotService lots;
     private final StoreService stores;
+    private final ImportCapacityPolicy capacity;
+    private final ImportRunActionPolicy actions;
     private final StorageLocationService locations;
     private final FoodSafetyProductClassificationConfirmationService classifications;
     private final FoodSafetyPolicyService policies;
@@ -86,9 +88,12 @@ public class ImportProcessingService {
             ImportProcessingRepository processing, ProductService products, LotService lots, StoreService stores,
             StorageLocationService locations, FoodSafetyProductClassificationConfirmationService classifications,
             FoodSafetyPolicyService policies, SalesHistoryRepository salesHistory, AuditWriter audit, ObjectMapper json, Clock clock,
-            DataImportMetrics metrics, @Value("${stockrescue.data-import.processing.timeout-seconds:80}") long timeoutSeconds) {
+            DataImportMetrics metrics, ImportCapacityPolicy capacity, ImportRunActionPolicy actions,
+            @Value("${stockrescue.data-import.processing.timeout-seconds:80}") long timeoutSeconds) {
         this.access = access; this.runs = runs; this.staging = staging; this.processing = processing;
         this.products = products; this.lots = lots; this.stores = stores; this.locations = locations;
+        this.capacity = capacity;
+        this.actions = actions;
         this.classifications = classifications;
         this.policies = policies;
         this.salesHistory = salesHistory;
@@ -105,7 +110,7 @@ public class ImportProcessingService {
         return new TemplateView(dataset, template.schemaVersion(), template.requiredFields(), template.optionalFields(),
                 headers, String.join(",", headers), template.fields().stream()
                         .map(field -> new TemplateFieldView(field.key(), field.kind().name(), field.required())).toList(),
-                maximumUploadBytes, CsvImportParser.MAX_RECORDS, CsvImportParser.MAX_COLUMNS,
+                maximumUploadBytes, CsvImportParser.MAX_RECORDS, capacity.maximumActivationRecords(dataset), CsvImportParser.MAX_COLUMNS,
                 CsvImportParser.MAX_FIELD_CODE_POINTS);
     }
 
@@ -113,6 +118,7 @@ public class ImportProcessingService {
     public MappingView saveMapping(UUID actor, UUID organization, UUID runId, MappingRequest request) {
         if (request == null || request.columns() == null) invalid();
         var context = authorize(actor, organization, runId, true);
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.EDIT_MAPPING);
         var detail = runs.detail(organization, runId).orElseThrow(OrganizationUnavailableException::new);
         var headers = json.readValue(detail.headersJson(), new TypeReference<List<String>>() { });
         var mapping = request.toMapping(headers);
@@ -135,6 +141,7 @@ public class ImportProcessingService {
     @Transactional(readOnly = true)
     public MappingView getMapping(UUID actor, UUID organization, UUID runId) {
         var context = authorize(actor, organization, runId, false);
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.READ_MAPPING);
         var run = context.run();
         if (run.mappingRevision() < 1) conflict();
         var detail = mapping(organization, run);
@@ -147,15 +154,19 @@ public class ImportProcessingService {
         var context = authorize(actor, organization, runId, true);
         var run = context.run();
         if (run.status() == ImportRunStatus.ABORTED) {
+            var detail = runs.detail(organization, runId).orElseThrow(OrganizationUnavailableException::new);
+            if ("IMPORT_RUN_EXPIRED".equals(detail.failureCode())) {
+                throw new ImportFailure(ImportFailure.Kind.RUN_EXPIRED);
+            }
             metrics.replayed(DataImportMetrics.RecoveryOperation.ABORT);
             return new AbortView(runId, run.status(), run.version(), true);
         }
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.ABORT);
         final ImportRun aborted;
         try {
             aborted = run.abort();
         } catch (IllegalStateException invalidTransition) {
-            conflict();
-            throw new IllegalStateException("Unreachable");
+            throw new ImportFailure(ImportFailure.Kind.INVALID_TRANSITION);
         }
         audit.securityChangeWithId(actor, organization, "data-import-run", runId, "IMPORT_RUN_ABORTED",
                 Map.of("previousStatus", run.status().name(), "version", aborted.version()),
@@ -180,7 +191,9 @@ public class ImportProcessingService {
     private ValidationResult validateImport(UUID actor, UUID organization, UUID runId) {
         var context = authorize(actor, organization, runId, true);
         var run = context.run();
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.VALIDATE);
         if (run.status() != ImportRunStatus.MAPPED || run.mappingRevision() == 0) conflict();
+        capacity.requireWithinLimit(run.dataset(), runs.detail(organization, runId).orElseThrow().sourceRecordCount());
         var mapping = mapping(organization, run);
         var file = staging.file(organization, runId).orElseThrow(OrganizationUnavailableException::new);
         if (!file.retained()) conflict();
@@ -241,6 +254,7 @@ public class ImportProcessingService {
         validateIssueFilters(code, severity, recordNumber, fieldKey);
         var context = authorize(actor, organization, runId, false);
         var run = context.run();
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.READ_ISSUES);
         if (run.validationRevision() != validationRevision || !hasCompletedValidation(run)) conflict();
         var detail = runs.detail(organization, runId).orElseThrow(OrganizationUnavailableException::new);
         if (recordNumber != null && recordNumber > detail.sourceRecordCount()) invalid();
@@ -255,6 +269,7 @@ public class ImportProcessingService {
     public IssueReport issueReport(UUID actor, UUID organization, UUID runId, int validationRevision, UUID afterId, int limit,
             String code, String severity, Integer recordNumber, String fieldKey) {
         if (validationRevision < 1 || validationRevision > 1000 || limit < 1 || limit > 500) invalid();
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.DOWNLOAD_ISSUE_REPORT);
         var page = issues(actor, organization, runId, validationRevision, afterId, limit,
                 code, severity, recordNumber, fieldKey);
         var output = new StringBuilder("record_number,column,severity,code,message\r\n");
@@ -270,12 +285,14 @@ public class ImportProcessingService {
     public PreviewView createPreview(UUID actor, UUID organization, UUID runId, PreviewRequest request) {
         var context = authorize(actor, organization, runId, true);
         var run = context.run();
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.CREATE_PREVIEW);
         var detail = runs.detail(organization, runId).orElseThrow(OrganizationUnavailableException::new);
+        capacity.requireWithinLimit(run.dataset(), detail.sourceRecordCount());
         if ((run.status() != ImportRunStatus.VALIDATED && run.status() != ImportRunStatus.VALIDATED_WITH_WARNINGS)
                 || detail.blockingCount() > 0 || run.mappingRevision() == 0) conflict();
         OpeningPreviewEvidence openingEvidence = openingEvidence(actor, run, request);
         StoreCreationMode storeMode = storeCreationMode(run, request == null ? null : request.storeCreationMode());
-        var built = buildPreview(actor, organization, run, openingEvidence, storeMode);
+        var built = buildPreview(actor, organization, run, openingEvidence, storeMode, false);
         var auditId = audit.securityChangeWithId(actor, organization, "data-import-preview", runId,
                 "IMPORT_PREVIEW_CREATED", Map.of("mappingRevision", run.mappingRevision(),
                         "validationRevision", run.validationRevision(), "previewSha256", hex(built.manifest().previewDigest()),
@@ -310,6 +327,7 @@ public class ImportProcessingService {
                 || afterRecordNumber < 0 || afterRecordNumber > 100000 || limit < 1 || limit > 100) invalid();
         var context = authorize(actor, organization, runId, false);
         var run = context.run();
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.READ_PREVIEW);
         if (run.mappingRevision() != mappingRevision || run.validationRevision() != validationRevision
                 || (run.status() != ImportRunStatus.PREVIEWED && run.status() != ImportRunStatus.READY_TO_COMMIT)) conflict();
         var manifest = processing.preview(organization, runId, run.previewDigest()).orElseThrow(OrganizationUnavailableException::new);
@@ -340,8 +358,10 @@ public class ImportProcessingService {
         if (supplied.length != 32) invalid();
         var context = authorize(actor, organization, runId, true);
         var run = context.run();
-        if ((run.status() != ImportRunStatus.PREVIEWED && run.status() != ImportRunStatus.READY_TO_COMMIT)
-                || !MessageDigest.isEqual(run.previewDigest(), supplied)) conflict();
+        if (run.status() != ImportRunStatus.PREVIEWED && run.status() != ImportRunStatus.READY_TO_COMMIT) {
+            throw new ImportFailure(ImportFailure.Kind.INVALID_TRANSITION);
+        }
+        if (!MessageDigest.isEqual(run.previewDigest(), supplied)) stalePreview();
         var manifest = processing.preview(organization, runId, supplied).orElseThrow(OrganizationUnavailableException::new);
         var previous = processing.confirmation(organization, runId, manifest.id());
         OpeningPreviewEvidence openingEvidence = run.dataset() == ImportDataset.OPENING_STOCK
@@ -350,9 +370,9 @@ public class ImportProcessingService {
                     .orElseThrow(OrganizationUnavailableException::new)
                 : null;
         StoreCreationMode storeMode = storeCreationMode(run, request.storeCreationMode());
-        var recomputed = buildPreview(actor, organization, run, openingEvidence, storeMode);
+        var recomputed = buildPreview(actor, organization, run, openingEvidence, storeMode, false);
         if (!MessageDigest.isEqual(recomputed.manifest().previewDigest(), manifest.previewDigest())
-                || !MessageDigest.isEqual(recomputed.manifest().normalizedFingerprint(), manifest.normalizedFingerprint())) conflict();
+                || !MessageDigest.isEqual(recomputed.manifest().normalizedFingerprint(), manifest.normalizedFingerprint())) stalePreview();
         if (previous.isPresent()) {
             var confirmed = previous.orElseThrow();
             if (confirmed.acknowledgedWarnings() != request.acknowledgeWarnings()
@@ -360,6 +380,7 @@ public class ImportProcessingService {
             return new ConfirmationView(runId, manifest.id(), hex(supplied), confirmed.mappingRevision(),
                     confirmed.acknowledgedWarnings(), run.status(), confirmed.confirmedAt(), true);
         }
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.CONFIRM_PREVIEW);
         if (run.status() == ImportRunStatus.READY_TO_COMMIT) conflict();
 
         if (manifest.warningCount() > 0 && !request.acknowledgeWarnings()) invalid();
@@ -435,7 +456,7 @@ public class ImportProcessingService {
         var countManifest = processing.openingManifest(organization, run.id(), run.previewDigest())
                 .orElseThrow(OrganizationUnavailableException::new);
         var evidence = openingEvidence(actor, run, countManifest);
-        var recomputed = buildPreview(actor, organization, run, evidence, null);
+        var recomputed = buildPreview(actor, organization, run, evidence, null, false);
         if (!MessageDigest.isEqual(recomputed.manifest().previewDigest(), preview.previewDigest())
                 || !MessageDigest.isEqual(recomputed.manifest().normalizedFingerprint(), preview.normalizedFingerprint())
                 || countManifest.declaredPositionCount() != preview.recordCount()
@@ -455,11 +476,15 @@ public class ImportProcessingService {
     }
 
     private BuiltPreview buildPreview(UUID actor, UUID organization, ImportRun run, OpeningPreviewEvidence openingEvidence,
-            StoreCreationMode storeMode) {
+            StoreCreationMode storeMode, boolean lockLotIdentities) {
         var mapping = mapping(organization, run);
         var file = staging.file(organization, run.id()).orElseThrow(OrganizationUnavailableException::new);
         if (!file.retained()) conflict();
         var resolver = resolver(actor, organization, run.sourceId(), run.storeId());
+        if (lockLotIdentities) {
+            lockProductIdentityScopes(actor,organization,run,mapping);
+            lockLotIdentityScopes(run, mapping, resolver);
+        }
         var rows = new ArrayList<PreviewRow>();
         var activationRows = new ArrayList<ActivationRow>();
         var rowHashes = new ArrayList<String>();
@@ -494,7 +519,8 @@ public class ImportProcessingService {
                 byte[] identityHash = digestBytes(identity.getBytes(StandardCharsets.UTF_8));
                 rowHashes.add(hex(canonicalHash));
                 String resolutionJson = json.writeValueAsString(new TreeMap<>(evaluated.resolution().evidence()));
-                resolutionHashes.add(hex(canonicalHash) + ":" + hex(digestBytes(resolutionJson.getBytes(StandardCharsets.UTF_8))));
+                resolutionHashes.add(hex(canonicalHash) + ":" + evaluated.resolution().planAction() + ":"
+                        + hex(digestBytes(resolutionJson.getBytes(StandardCharsets.UTF_8))));
                 rows.add(new PreviewRow(file.id(), source.recordNumber(), canonicalHash, identityHash,
                         evaluated.resolution().planAction(), resolutionJson));
                 activationRows.add(new ActivationRow(file.id(), source.recordNumber(), source.rawValuesSha256(),
@@ -555,18 +581,65 @@ public class ImportProcessingService {
         return new BuiltPreview(manifest, List.copyOf(rows), List.copyOf(activationRows), quantityTotal);
     }
 
-    ActivationPlan activationPlan(UUID actor, UUID organization, ImportRun run) {
+    private void lockLotIdentityScopes(ImportRun run, MappingDetail mapping, ImportReferenceResolver resolver) {
+        if (run.dataset()!=ImportDataset.LOTS && run.dataset()!=ImportDataset.OPENING_STOCK) return;
+        var scopes=new java.util.TreeSet<java.util.Map.Entry<UUID,String>>(
+                java.util.Comparator.<java.util.Map.Entry<UUID,String>,UUID>comparing(Map.Entry::getKey)
+                        .thenComparing(Map.Entry::getValue));
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        int after=0;
+        while (true) {
+            checkDeadline(deadline);
+            var page=staging.pageAfter(run.organizationId(),run.id(),after,PAGE_SIZE);
+            if (page.isEmpty()) break;
+            for (var source:page) {
+                checkDeadline(deadline);
+                after=source.recordNumber();
+                var canonical=canonicalizer.canonicalize(run.dataset(),mapping.mapping(),parseSource(source));
+                if (canonical.issues().stream().anyMatch(issue -> "ERROR".equals(issue.severity()))) continue;
+                resolver.lotIdentityScope(run.dataset(),canonical.values())
+                        .ifPresent(scope -> scopes.add(Map.entry(scope.productId(),scope.lotCode())));
+            }
+        }
+        var ordered=scopes.stream().map(scope -> new LotService.ImportIdentityScope(scope.getKey(),scope.getValue())).toList();
+        resolver.lockLotIdentityScopes(ordered);
+    }
+
+    private void lockProductIdentityScopes(UUID actor,UUID organization,ImportRun run,MappingDetail mapping) {
+        if(run.dataset()!=ImportDataset.PRODUCTS) return;
+        var scopes=new java.util.HashSet<ProductService.ImportIdentityScope>();
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        int after=0;
+        while(true) {
+            checkDeadline(deadline);
+            var page=staging.pageAfter(run.organizationId(),run.id(),after,PAGE_SIZE);
+            if(page.isEmpty()) break;
+            for(var source:page) {
+                checkDeadline(deadline);
+                after=source.recordNumber();
+                var canonical=canonicalizer.canonicalize(run.dataset(),mapping.mapping(),parseSource(source));
+                if(canonical.issues().stream().anyMatch(issue -> "ERROR".equals(issue.severity()))) continue;
+                scopes.add(new ProductService.ImportIdentityScope(canonical.values().get("sku"),
+                        canonical.values().get("gtin")));
+            }
+        }
+        if(!scopes.isEmpty()) products.lockImportIdentityScopes(actor,organization,List.copyOf(scopes));
+    }
+
+    ActivationPlan activationPlan(UUID actor, UUID organization, ImportRun run, UUID expectedManifestId,
+            UUID expectedCountManifestId, UUID expectedApprovalId) {
         if (run.status() != ImportRunStatus.READY_TO_COMMIT
                 || !List.of(ImportDataset.STORES, ImportDataset.PRODUCTS, ImportDataset.LOTS,
-                        ImportDataset.OPENING_STOCK, ImportDataset.DAILY_SALES, ImportDataset.AVAILABILITY).contains(run.dataset())) conflict();
+                        ImportDataset.OPENING_STOCK, ImportDataset.DAILY_SALES, ImportDataset.AVAILABILITY).contains(run.dataset())) stalePreview();
         var manifest = processing.preview(organization, run.id(), run.previewDigest())
-                .orElseThrow(OrganizationUnavailableException::new);
+                .orElseThrow(() -> new ImportFailure(ImportFailure.Kind.STALE_PREVIEW));
+        if (!manifest.id().equals(expectedManifestId)) stalePreview();
         var confirmation = processing.confirmation(organization, run.id(), manifest.id())
-                .orElseThrow(OrganizationUnavailableException::new);
+                .orElseThrow(() -> new ImportFailure(ImportFailure.Kind.STALE_PREVIEW));
         if (!MessageDigest.isEqual(confirmation.previewDigest(), run.previewDigest())
                 || confirmation.mappingRevision() != run.mappingRevision()
                 || manifest.mappingRevision() != run.mappingRevision()
-                || manifest.validationRevision() != run.validationRevision()) conflict();
+                || manifest.validationRevision() != run.validationRevision()) stalePreview();
         var manifestFields = json.readValue(manifest.manifestJson(), new TypeReference<Map<String, Object>>() { });
         StoreCreationMode storeMode;
         try {
@@ -577,28 +650,37 @@ public class ImportProcessingService {
         OpeningPreviewEvidence openingEvidence = run.dataset() == ImportDataset.OPENING_STOCK
                 ? processing.openingManifest(organization, run.id(), run.previewDigest())
                     .map(value -> openingEvidence(actor, run, value))
-                    .orElseThrow(OrganizationUnavailableException::new)
+                    .orElseThrow(() -> new ImportFailure(ImportFailure.Kind.STALE_PREVIEW))
                 : null;
         ImportProcessingRepository.OpeningManifest countManifest = run.dataset() == ImportDataset.OPENING_STOCK
                 ? processing.openingManifest(organization, run.id(), run.previewDigest())
-                    .orElseThrow(OrganizationUnavailableException::new)
+                    .orElseThrow(() -> new ImportFailure(ImportFailure.Kind.STALE_PREVIEW))
                 : null;
-        var recomputed = buildPreview(actor, organization, run, openingEvidence, storeMode);
-        if (!MessageDigest.isEqual(recomputed.manifest().previewDigest(), manifest.previewDigest())
-                || !MessageDigest.isEqual(recomputed.manifest().normalizedFingerprint(), manifest.normalizedFingerprint())) conflict();
         ImportProcessingRepository.CutoverApproval approval = null;
         if (countManifest != null) {
             approval = processing.cutoverApproval(organization, run.id(), run.previewDigest())
-                    .orElseThrow(OrganizationUnavailableException::new);
+                    .orElseThrow(() -> new ImportFailure(ImportFailure.Kind.STALE_PREVIEW));
+            if (!countManifest.id().equals(expectedCountManifestId) || !approval.id().equals(expectedApprovalId)) stalePreview();
+        }
+        BuiltPreview recomputed;
+        try { recomputed = buildPreview(actor, organization, run, openingEvidence, storeMode, true); }
+        catch (ImportFailure changedCanonicalState) {
+            if (changedCanonicalState.kind() == ImportFailure.Kind.CONFLICT) stalePreview();
+            throw changedCanonicalState;
+        }
+        if (!MessageDigest.isEqual(recomputed.manifest().normalizedFingerprint(), manifest.normalizedFingerprint())
+                || recomputed.manifest().schemaVersion() != manifest.schemaVersion()) stalePreview();
+        if (countManifest != null) {
             if (!approval.confirmed() || !approval.manifestId().equals(countManifest.id())
                     || !MessageDigest.isEqual(approval.previewDigest(), manifest.previewDigest())
                     || !MessageDigest.isEqual(approval.scopeDigest(), countManifest.scopeDigest())
                     || countManifest.declaredPositionCount() != manifest.recordCount()
                     || countManifest.declaredPositionCount() != recomputed.activationRows().size()
                     || !recomputed.quantityTotal().equals(BigInteger.valueOf(countManifest.declaredPhysicalUnits()))
-                    || !MessageDigest.isEqual(countManifest.scopeDigest(), openingScopeDigest(run, recomputed, openingEvidence))) conflict();
+                    || !MessageDigest.isEqual(countManifest.scopeDigest(), openingScopeDigest(run, recomputed, openingEvidence))) stalePreview();
         }
-        return new ActivationPlan(manifest, storeMode, recomputed.activationRows(), countManifest, approval);
+        return new ActivationPlan(manifest, storeMode, recomputed.activationRows(), countManifest, approval,
+                MessageDigest.isEqual(recomputed.manifest().previewDigest(), manifest.previewDigest()));
     }
 
     private StoreCreationMode storeCreationMode(ImportRun run, StoreCreationMode requested) {
@@ -625,7 +707,7 @@ public class ImportProcessingService {
 
     private ImportReferenceResolver resolver(UUID actor, UUID organization, UUID sourceId, UUID storeId) {
         return new ImportReferenceResolver(products, lots, stores, locations, classifications, policies,
-                salesHistory, actor, organization, sourceId, storeId);
+                salesHistory, actor, organization, sourceId, storeId, clock);
     }
 
     private MappingDetail mapping(UUID organization, ImportRun run) {
@@ -669,22 +751,31 @@ public class ImportProcessingService {
         };
     }
 
-    private static String logicalIdentity(ImportDataset dataset, Map<String, String> values, Map<String, Object> evidence) {
+    static String logicalIdentity(ImportDataset dataset, Map<String, String> values, Map<String, Object> evidence) {
         if (dataset == ImportDataset.DAILY_SALES || dataset == ImportDataset.AVAILABILITY) {
             Object storeId = evidence.get("storeId");
             Object productId = evidence.get("productId");
             if (!(storeId instanceof String) || !(productId instanceof String) || values.get("local_date") == null) return null;
-            return String.join("\u0000", List.of((String) storeId, (String) productId, values.get("local_date")));
+            return lengthFramed(List.of((String) storeId, (String) productId, values.get("local_date")));
         }
         List<String> keys = switch (dataset) {
             case STORES -> List.of("external_store_id");
             case PRODUCTS -> List.of("sku");
-            case LOTS -> List.of("sku", "manufacturer_lot");
-            case OPENING_STOCK -> List.of("store", "sku", "lot", "storage_location");
+            case LOTS -> List.of("sku", "manufacturer_lot", "manufacturer_identity_key");
+            case OPENING_STOCK -> List.of("store", "sku", "lot", "manufacturer_identity_key", "storage_location");
             case DAILY_SALES, AVAILABILITY -> throw new IllegalStateException("Historical identity uses resolved canonical references");
         };
-        if (keys.stream().anyMatch(key -> values.get(key) == null)) return null;
-        return String.join("\u0000", keys.stream().map(values::get).toList());
+        if (keys.stream().filter(key -> !"manufacturer_identity_key".equals(key)).anyMatch(key -> values.get(key) == null)) return null;
+        return lengthFramed(keys.stream().map(values::get).toList());
+    }
+
+    private static String lengthFramed(List<String> values) {
+        var identity=new StringBuilder();
+        for (String value:values) {
+            if (value==null) identity.append("-1:");
+            else identity.append(value.length()).append(':').append(value);
+        }
+        return identity.toString();
     }
 
     private static String identityField(ImportDataset dataset) {
@@ -780,6 +871,7 @@ public class ImportProcessingService {
     }
     private static void invalid() { throw new ImportFailure(ImportFailure.Kind.INVALID_INPUT); }
     private static void conflict() { throw new ImportFailure(ImportFailure.Kind.CONFLICT); }
+    private static void stalePreview() { throw new ImportFailure(ImportFailure.Kind.STALE_PREVIEW); }
 
     private static void validateIssueFilters(String code, String severity, Integer recordNumber, String fieldKey) {
         if (code != null && !code.matches("[A-Z][A-Z0-9_]{0,79}")
@@ -790,7 +882,8 @@ public class ImportProcessingService {
 
     public record TemplateView(ImportDataset dataset, int schemaVersion, List<String> requiredFields,
             List<String> optionalFields, List<String> headers, String csvHeader, List<TemplateFieldView> fields,
-            int maximumUploadBytes, int maximumRecordCount, int maximumColumnCount, int maximumFieldCodePoints) { }
+            int maximumUploadBytes, int maximumRecordCount, int maximumDatasetRecordCount,
+            int maximumColumnCount, int maximumFieldCodePoints) { }
     public record TemplateFieldView(String key, String kind, boolean required) { }
     public record ColumnMapping(String sourceColumn, String targetField, boolean ignored) { }
     public record MappingRequest(List<ColumnMapping> columns, ImportMapping.DateFormat dateFormat,
@@ -866,7 +959,7 @@ public class ImportProcessingService {
     }
     record ActivationPlan(PreviewManifest manifest, StoreCreationMode storeMode, List<ActivationRow> rows,
             ImportProcessingRepository.OpeningManifest countManifest,
-            ImportProcessingRepository.CutoverApproval approval) { }
+            ImportProcessingRepository.CutoverApproval approval, boolean reviewedPreviewCurrent) { }
     private record BuiltPreview(PreviewManifest manifest, List<PreviewRow> rows, List<ActivationRow> activationRows,
             BigInteger quantityTotal) { }
 }

@@ -37,7 +37,7 @@ public class ImportSourceService {
         if (existing.isPresent()) {
             var saved = existing.orElseThrow();
             if (saved.kind() != kind || !saved.displayName().equals(displayName)) {
-                throw new ImportFailure(ImportFailure.Kind.CONFLICT);
+                throw new ImportFailure(ImportFailure.Kind.SOURCE_IDENTITY_CONFLICT);
             }
             return saved;
         }

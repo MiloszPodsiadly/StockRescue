@@ -942,6 +942,7 @@ paths:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -1217,13 +1218,20 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateImportRequest"
+        required: true
       responses:
         "200":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ActivationResult"
-          description: Previously activated result returned without duplicate effects
+          description: Exact activation replay or equivalent prior activation returned
+            without duplicate effects
         "201":
           content:
             application/json:
@@ -1282,6 +1290,83 @@ paths:
       - session: []
       summary: "Atomically activate one exact, confirmed store, catalog, lot or historical\
         \ observation preview"
+      tags:
+      - data-import-controller
+  /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/activation-outcome:
+    get:
+      operationId: getDataImportActivationOutcome
+      parameters:
+      - in: path
+        name: organizationId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivationResult"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Invalid import parameters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Authentication required
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSRF or action denied
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: "Organization, source, store or run unavailable"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Changed replay or storage quota conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload exceeds the byte or organization storage limit
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: CSV structure is invalid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ApiProblem"
+          description: Upload processing capacity is full
+      security:
+      - session: []
+      summary: Read the durable outcome of an already committed import with current
+        read authorization
       tags:
       - data-import-controller
   /api/v1/organizations/{organizationId}/data-imports/runs/{runId}/cutover-approval:
@@ -12771,6 +12856,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -12787,12 +12873,42 @@ components:
           pattern: "[A-Za-z0-9_-]{43}"
       required:
       - token
+    ActivateImportRequest:
+      type: object
+      properties:
+        approvalId:
+          type: string
+          format: uuid
+        countManifestId:
+          type: string
+          format: uuid
+        expectedPreviewSha256:
+          type: string
+          minLength: 1
+          pattern: "[0-9a-fA-F]{64}"
+        expectedRunVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        manifestId:
+          type: string
+          format: uuid
+      required:
+      - expectedPreviewSha256
+      - expectedRunVersion
+      - manifestId
     ActivationResult:
       type: object
       properties:
         activatedAt:
           type: string
           format: date-time
+        approvalId:
+          type: string
+          format: uuid
+        countManifestId:
+          type: string
+          format: uuid
         dataset:
           type: string
           enum:
@@ -12802,8 +12918,14 @@ components:
           - OPENING_STOCK
           - DAILY_SALES
           - AVAILABILITY
+        expectedRunVersion:
+          type: integer
+          format: int64
         idempotentReplay:
           type: boolean
+        manifestId:
+          type: string
+          format: uuid
         outcome:
           type: object
           additionalProperties: {}
@@ -12826,6 +12948,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -12890,6 +13013,7 @@ components:
           - ACCESS_CONFLICT
           - ACCESS_RATE_LIMITED
           - ALLOCATION_UNAVAILABLE
+          - AMBIGUOUS_LOT_IDENTITY
           - AUTH_RATE_LIMITED
           - AUTH_REQUIRED
           - CSRF_INVALID
@@ -12903,9 +13027,18 @@ components:
           - INSUFFICIENT_STOCK
           - INTERNAL_ERROR
           - IMPORT_CONFLICT
+          - IMPORT_ACTIVATION_LIMIT
+          - IMPORT_CUTOVER_ALREADY_ACTIVATED
+          - IMPORT_CUTOVER_INDEPENDENT_APPROVER_REQUIRED
+          - IMPORT_CUTOVER_SAFETY_EVIDENCE_CHANGED
+          - IMPORT_HISTORICAL_DATE_NOT_CLOSED
           - IMPORT_INVALID_CSV
+          - IMPORT_INVALID_TRANSITION
           - IMPORT_QUOTA_EXCEEDED
           - IMPORT_RATE_LIMITED
+          - IMPORT_RUN_EXPIRED
+          - IMPORT_SOURCE_IDENTITY_CONFLICT
+          - IMPORT_STALE_PREVIEW
           - INVALID_CORRELATION_ID
           - INVALID_CREDENTIALS
           - INVALID_REQUEST
@@ -13352,6 +13485,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -13745,6 +13879,9 @@ components:
         approvedAt:
           type: string
           format: date-time
+        countManifestId:
+          type: string
+          format: uuid
         idempotentReplay:
           type: boolean
         previewSha256:
@@ -13768,6 +13905,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -15426,6 +15564,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -16058,6 +16197,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -16919,6 +17059,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -16940,9 +17081,36 @@ components:
     RunView:
       type: object
       properties:
+        allowedActions:
+          type: array
+          items:
+            type: string
+            enum:
+            - READ_RUN
+            - READ_RAW_ROWS
+            - READ_MAPPING
+            - READ_ISSUES
+            - DOWNLOAD_ISSUE_REPORT
+            - READ_PREVIEW
+            - READ_EVENT_DELIVERY
+            - RECOVER_ACTIVATION_OUTCOME
+            - REDRIVE_EVENT
+            - EDIT_MAPPING
+            - VALIDATE
+            - CREATE_PREVIEW
+            - CONFIRM_PREVIEW
+            - APPROVE_CUTOVER
+            - ACTIVATE
+            - ABORT
+        approvalId:
+          type: string
+          format: uuid
         blockingCount:
           type: integer
           format: int32
+        countManifestId:
+          type: string
+          format: uuid
         createdAt:
           type: string
           format: date-time
@@ -16957,6 +17125,9 @@ components:
           - AVAILABILITY
         delimiter:
           type: string
+        duplicateOfRunId:
+          type: string
+          format: uuid
         failureCode:
           type: string
         fileName:
@@ -16980,6 +17151,9 @@ components:
           format: int32
         previewConfirmed:
           type: boolean
+        previewManifestId:
+          type: string
+          format: uuid
         previewSha256:
           type: string
         reconciliationRunId:
@@ -16999,6 +17173,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -17030,6 +17205,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL
@@ -17705,6 +17881,9 @@ components:
           items:
             type: string
         maximumColumnCount:
+          type: integer
+          format: int32
+        maximumDatasetRecordCount:
           type: integer
           format: int32
         maximumFieldCodePoints:
@@ -19142,6 +19321,7 @@ components:
           - COMMITTING
           - COMMITTED
           - RECONCILED
+          - DUPLICATE
           - REJECTED
           - FAILED_RECOVERABLE
           - FAILED_TERMINAL

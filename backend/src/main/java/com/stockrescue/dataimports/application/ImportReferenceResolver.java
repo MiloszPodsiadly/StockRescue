@@ -1,6 +1,8 @@
 package com.stockrescue.dataimports.application;
 
 import java.time.LocalDate;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.Year;
 import java.time.YearMonth;
 import java.util.HashMap;
@@ -17,10 +19,12 @@ import com.stockrescue.catalog.application.ProductService;
 import com.stockrescue.catalog.application.ProductService.State;
 import com.stockrescue.catalog.application.FoodSafetyProductClassificationConfirmationService;
 import com.stockrescue.catalog.application.FoodSafetyPolicyService;
+import com.stockrescue.catalog.application.FoodSafetyPolicyVersion;
 import com.stockrescue.catalog.domain.DateMarking;
 import com.stockrescue.catalog.domain.LotIdentityState;
 import com.stockrescue.dataimports.domain.ImportDataset;
 import com.stockrescue.saleshistory.domain.ObservationKind;
+import com.stockrescue.saleshistory.domain.HistoricalBusinessDatePolicy;
 import com.stockrescue.saleshistory.domain.SalesHistoryObservation;
 import com.stockrescue.saleshistory.persistence.SalesHistoryRepository;
 import com.stockrescue.stores.application.StorageLocation;
@@ -43,20 +47,24 @@ final class ImportReferenceResolver {
     private final UUID organization;
     private final UUID sourceId;
     private final UUID scopedStoreId;
+    private final Instant evaluationTime;
     private final Map<String, Lookup<Product>> productCache = new HashMap<>();
     private final Map<String, Lookup<Store>> storeCache = new HashMap<>();
-    private final Map<String, Lookup<ManufacturerLot>> lotCache = new HashMap<>();
+    private final Map<LotLookupKey, List<ManufacturerLot>> lotCache = new HashMap<>();
     private final Map<String, Lookup<StorageLocation>> locationCache = new HashMap<>();
+    private final Map<UUID, FoodSafetyProductClassificationConfirmationService.ConfirmationResult> classificationCache = new HashMap<>();
+    private final Map<String, Optional<FoodSafetyPolicyVersion>> policyCache = new HashMap<>();
 
     ImportReferenceResolver(ProductService products, LotService lots, StoreService stores,
             StorageLocationService locations, FoodSafetyProductClassificationConfirmationService classifications,
             FoodSafetyPolicyService policies, SalesHistoryRepository salesHistory, UUID actor, UUID organization,
-            UUID sourceId, UUID scopedStoreId) {
+            UUID sourceId, UUID scopedStoreId, Clock clock) {
         this.products = products; this.lots = lots; this.stores = stores; this.locations = locations;
         this.classifications = classifications;
         this.policies = policies;
         this.salesHistory = salesHistory;
         this.actor = actor; this.organization = organization; this.sourceId = sourceId; this.scopedStoreId = scopedStoreId;
+        this.evaluationTime = clock.instant();
     }
 
     Resolution resolve(ImportDataset dataset, Map<String, String> row) {
@@ -84,6 +92,7 @@ final class ImportReferenceResolver {
 
         if (dataset == ImportDataset.PRODUCTS) {
             var existing = findProduct(row.get("sku"));
+            Product exactSkuProduct = null;
             if (existing.limited()) issues.add(error("sku", "PRODUCT_LOOKUP_LIMIT", "The product identity search exceeded its safe result limit."));
             else if (existing.value().isPresent()) {
                 var product = existing.value().orElseThrow();
@@ -91,6 +100,7 @@ final class ImportReferenceResolver {
                     issues.add(error("sku", "PRODUCT_ARCHIVED", "An archived product with this SKU cannot be reused."));
                 } else if (sameProduct(product, row)) {
                     action = "REUSE";
+                    exactSkuProduct = product;
                 } else {
                     issues.add(error("sku", "PRODUCT_IDENTITY_CONFLICT", "A product with this SKU exists with different catalog details."));
                 }
@@ -99,7 +109,12 @@ final class ImportReferenceResolver {
             String gtin = row.get("gtin");
             if (gtin != null) {
                 var review = products.reviewGtin(actor, organization, gtin, 0, 100);
-                if (!review.matches().isEmpty()) issues.add(error("gtin", "GTIN_REVIEW_REQUIRED", "This GTIN has existing catalog matches that require operator review."));
+                boolean exactOwnMatch = exactSkuProduct != null && !review.hasMore() && review.matches().size() == 1
+                        && review.matches().getFirst().productId().equals(exactSkuProduct.id());
+                if (!review.matches().isEmpty() && !exactOwnMatch
+                        || exactSkuProduct != null && exactSkuProduct.data().gtin() != null && review.matches().isEmpty()) {
+                    issues.add(error("gtin", "GTIN_REVIEW_REQUIRED", "This GTIN has existing catalog matches that require operator review."));
+                }
             }
             issues.add(warning("classification_profile", "PRODUCT_OPERATOR_CONFIRMATION_REQUIRED",
                     "The mapped evidence is not an operator confirmation; complete the existing classification workflow before using this product."));
@@ -120,7 +135,7 @@ final class ImportReferenceResolver {
                 evidence.put("productTemperatureClass", product.data().temperatureClass().name());
                 if (!product.active()) issues.add(error("sku", "PRODUCT_ARCHIVED", "The referenced product is archived."));
                 if (dataset == ImportDataset.LOTS || dataset == ImportDataset.OPENING_STOCK) {
-                    var confirmation = classifications.confirmation(actor, organization, product.id());
+                    var confirmation = classification(product.id());
                     evidence.put("classificationStatus", confirmation.status().name());
                     if (confirmation.confirmation() != null) {
                         evidence.put("classificationConfirmationId", confirmation.confirmation().id().toString());
@@ -129,27 +144,37 @@ final class ImportReferenceResolver {
                     if (confirmation.status() != com.stockrescue.catalog.application.FoodSafetyProductClassificationConfirmation.Status.CURRENT_OPERATOR_CONFIRMED) {
                         issues.add(error("sku", "PRODUCT_CLASSIFICATION_EVIDENCE_REQUIRED", "Current operator classification evidence is required."));
                     }
-                    var policy = policies.history(actor, organization, product.data().category(),
-                            product.data().temperatureClass(), 0, 1).current();
-                    if (policy == null) {
+                    var policy = policy(product);
+                    if (policy.isEmpty()) {
                         if (dataset == ImportDataset.OPENING_STOCK) {
                             issues.add(error("sku", "FOOD_SAFETY_POLICY_REQUIRED", "Opening stock requires a current reviewed food-safety policy."));
                         } else {
                             issues.add(warning("sku", "FOOD_SAFETY_POLICY_REVIEW_REQUIRED", "Review the current food-safety policy before this lot can be used."));
                         }
                     } else {
-                        evidence.put("policyId", policy.id().toString());
-                        evidence.put("policyVersion", policy.version());
-                        evidence.put("policyReviewStatus", policy.reviewStatus().name());
+                        var currentPolicy = policy.orElseThrow();
+                        evidence.put("policyId", currentPolicy.id().toString());
+                        evidence.put("policyVersion", currentPolicy.version());
+                        evidence.put("policyReviewStatus", currentPolicy.reviewStatus().name());
                     }
                 }
             }
             if (dataset == ImportDataset.LOTS && product != null) {
-                var existing = findLot(product.id(), row.get("manufacturer_lot"));
-                if (existing.limited()) issues.add(error("manufacturer_lot", "LOT_LOOKUP_LIMIT", "The lot identity search exceeded its safe result limit."));
-                else if (existing.value().isPresent()) {
-                    var lot = existing.value().orElseThrow();
+                evidence.put("lotCode", row.get("manufacturer_lot"));
+                if (row.get("manufacturer_identity_key") != null) {
+                    evidence.put("manufacturerIdentityKey", row.get("manufacturer_identity_key"));
+                }
+                var matches = findLot(product.id(), row.get("manufacturer_lot"), row.get("manufacturer_identity_key"));
+                if (matches.size() > 1) {
+                    issues.add(error("manufacturer_identity_key", "AMBIGUOUS_LOT_IDENTITY",
+                            "Map the confirmed manufacturer identity key to distinguish this product and lot code."));
+                } else if (!matches.isEmpty()) {
+                    var lot = matches.getFirst();
                     evidence.put("lotId", lot.id().toString()); evidence.put("lotVersion", lot.version());
+                    evidence.put("lotIdentityState", lot.data().identityState().name());
+                    if (lot.data().manufacturerIdentityKey() != null) {
+                        evidence.put("lotManufacturerIdentityKey", lot.data().manufacturerIdentityKey());
+                    }
                     if (!lot.active()) issues.add(error("manufacturer_lot", "LOT_ARCHIVED", "The matching lot is archived."));
                     else if (!sameLot(lot, row, product.id())) {
                         issues.add(error("manufacturer_lot", "LOT_IDENTITY_CONFLICT", "A lot with this product identity exists with different evidence."));
@@ -157,10 +182,14 @@ final class ImportReferenceResolver {
                 }
             }
             if (dataset == ImportDataset.OPENING_STOCK && product != null) {
-                var lot = resolveLot(product.id(), row.get("lot"), issues);
+                var lot = resolveLot(product.id(), row.get("lot"), row.get("manufacturer_identity_key"), issues);
                 if (lot != null) {
                     evidence.put("lotId", lot.id().toString()); evidence.put("lotVersion", lot.version());
                     evidence.put("lotIdentity", lot.data().identityState().name());
+                    evidence.put("lotCode", lot.data().lotCode());
+                    if (lot.data().manufacturerIdentityKey() != null) {
+                        evidence.put("lotManufacturerIdentityKey", lot.data().manufacturerIdentityKey());
+                    }
                     evidence.put("lotRecallStatus", lot.recallState().name()); evidence.put("lotDamageStatus", lot.damageState().name());
                     evidence.put("dateMarkingType", lot.data().dateMarking().type().name());
                     evidence.put("datePrecision", lot.data().dateMarking().precision().name());
@@ -183,8 +212,15 @@ final class ImportReferenceResolver {
             if ((dataset == ImportDataset.DAILY_SALES || dataset == ImportDataset.AVAILABILITY)
                     && store != null && product != null && store.active() && product.active()) {
                 var kind = ObservationKind.valueOf(dataset.name());
-                var existing = salesHistory.byBusinessIdentity(organization, kind, store.id(), product.id(),
-                        LocalDate.parse(row.get("local_date")), false);
+                var businessDate = LocalDate.parse(row.get("local_date"));
+                boolean dateClosed = HistoricalBusinessDatePolicy.isClosed(businessDate, store.data().zoneId(), evaluationTime);
+                if (!dateClosed) {
+                    issues.add(error("local_date", "HISTORY_DATE_NOT_CLOSED",
+                            "Only completed dates before the store-local current date may be imported."));
+                }
+                var existing = dateClosed
+                        ? salesHistory.byBusinessIdentity(organization, kind, store.id(), product.id(), businessDate, false)
+                        : Optional.<SalesHistoryObservation>empty();
                 if (existing.isPresent()) {
                     var observation = existing.orElseThrow();
                     evidence.put("observationId", observation.id().toString());
@@ -243,11 +279,19 @@ final class ImportReferenceResolver {
         return lookup.value().orElse(null);
     }
 
-    private ManufacturerLot resolveLot(UUID productId, String lotCode, List<ImportRowCanonicalizer.Issue> issues) {
-        var lookup = findLot(productId, lotCode);
-        if (lookup.limited()) issues.add(error("lot", "LOT_LOOKUP_LIMIT", "The lot identity search exceeded its safe result limit."));
-        else if (lookup.value().isEmpty()) issues.add(error("lot", "LOT_NOT_FOUND", "The referenced lot does not exist for this product."));
-        return lookup.value().orElse(null);
+    private ManufacturerLot resolveLot(UUID productId, String lotCode, String manufacturerIdentityKey,
+            List<ImportRowCanonicalizer.Issue> issues) {
+        var matches = findLot(productId, lotCode, manufacturerIdentityKey);
+        if (matches.size() > 1) {
+            issues.add(error("manufacturer_identity_key", "AMBIGUOUS_LOT_IDENTITY",
+                    "Map the confirmed manufacturer identity key to distinguish this product and lot code."));
+            return null;
+        }
+        if (matches.isEmpty()) {
+            issues.add(error("lot", "LOT_NOT_FOUND", "The referenced lot does not exist for this product and identity."));
+            return null;
+        }
+        return matches.getFirst();
     }
 
     private StorageLocation resolveLocation(String code, List<ImportRowCanonicalizer.Issue> issues) {
@@ -289,18 +333,22 @@ final class ImportReferenceResolver {
         });
     }
 
-    private Lookup<ManufacturerLot> findLot(UUID productId, String lotCode) {
-        return lotCache.computeIfAbsent(productId + ":" + lotCode, ignored -> {
-            int offset = 0;
-            do {
-                var page = lots.list(actor, organization, productId, true, offset, PAGE_SIZE);
-                var exact = page.items().stream().filter(lot -> lot.data().lotCode().equals(lotCode)).findFirst();
-                if (exact.isPresent()) return new Lookup<>(exact, false);
-                offset += page.items().size();
-                if (!page.hasMore()) return new Lookup<>(Optional.empty(), false);
-            } while (offset <= 10000);
-            return new Lookup<>(Optional.empty(), true);
-        });
+    private List<ManufacturerLot> findLot(UUID productId, String lotCode, String manufacturerIdentityKey) {
+        return lotCache.computeIfAbsent(new LotLookupKey(productId, lotCode, manufacturerIdentityKey),
+                ignored -> lots.importIdentityMatches(actor, organization, scopedStoreId, productId,
+                        lotCode, manufacturerIdentityKey));
+    }
+
+    Optional<LotService.ImportIdentityScope> lotIdentityScope(ImportDataset dataset, Map<String, String> row) {
+        if (dataset != ImportDataset.LOTS && dataset != ImportDataset.OPENING_STOCK) return Optional.empty();
+        var product = findProduct(row.get("sku"));
+        String lotCode = dataset == ImportDataset.LOTS ? row.get("manufacturer_lot") : row.get("lot");
+        if (product.limited() || product.value().isEmpty() || lotCode == null) return Optional.empty();
+        return Optional.of(new LotService.ImportIdentityScope(product.value().orElseThrow().id(), lotCode));
+    }
+
+    void lockLotIdentityScopes(List<LotService.ImportIdentityScope> scopes) {
+        lots.lockImportIdentityScopes(actor, organization, scopedStoreId, scopes);
     }
 
     private Lookup<StorageLocation> searchLocation(String code) {
@@ -313,6 +361,17 @@ final class ImportReferenceResolver {
             if (!page.hasMore()) return new Lookup<>(Optional.empty(), false);
         } while (offset <= 10000);
         return new Lookup<>(Optional.empty(), true);
+    }
+
+    private FoodSafetyProductClassificationConfirmationService.ConfirmationResult classification(UUID productId) {
+        return classificationCache.computeIfAbsent(productId,
+                ignored -> classifications.confirmation(actor, organization, productId));
+    }
+
+    private Optional<FoodSafetyPolicyVersion> policy(Product product) {
+        String key = product.data().category().name() + ':' + product.data().temperatureClass().name();
+        return policyCache.computeIfAbsent(key, ignored -> Optional.ofNullable(policies.history(actor, organization,
+                product.data().category(), product.data().temperatureClass(), 0, 1).current()));
     }
 
     private static boolean sameStore(StoreData current, Map<String, String> row) {
@@ -394,4 +453,5 @@ final class ImportReferenceResolver {
 
     record Resolution(String planAction, Map<String, Object> evidence, List<ImportRowCanonicalizer.Issue> issues) { }
     private record Lookup<T>(Optional<T> value, boolean limited) { }
+    private record LotLookupKey(UUID productId, String lotCode, String manufacturerIdentityKey) { }
 }

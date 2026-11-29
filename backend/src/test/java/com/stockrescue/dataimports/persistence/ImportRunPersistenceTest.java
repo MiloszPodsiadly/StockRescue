@@ -1,6 +1,8 @@
 package com.stockrescue.dataimports.persistence;
 
 import java.util.UUID;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -8,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import com.stockrescue.dataimports.domain.ImportDataset;
 import com.stockrescue.dataimports.domain.ImportRun;
 import com.stockrescue.dataimports.domain.ImportRunConflict;
+import com.stockrescue.dataimports.application.ImportRetentionService;
 import com.stockrescue.support.InfrastructureTestBase;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +31,7 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
     @Autowired private JdbcClient jdbc;
     @Autowired private ImportRunRepository runs;
     @Autowired private ImportRetentionRepository retention;
+    @Autowired private ImportRetentionService retentionService;
     @Autowired private PlatformTransactionManager transactions;
 
     @Test
@@ -117,6 +121,12 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
                 fixture.audit("data-import-run", activeRun.id(), "IMPORT_RUN_CREATED"));
         UUID activeFile = insertExpiredFile(fixture, activeRun);
 
+        Instant beforeTerminalRetention = Instant.now().minus(Duration.ofDays(1));
+        retention.purgeExpiredFiles(beforeTerminalRetention, Instant.now(), 100);
+        retention.purgeExpiredStaging(beforeTerminalRetention, Instant.now(), 500);
+        assertThat(fileContentRetained(fixture.org, terminalRun.id())).isTrue();
+        assertThat(stagingValuesRetained(fixture.org, terminalRun.id())).isTrue();
+
         var locked = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var template = new TransactionTemplate(transactions);
@@ -136,8 +146,9 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
             }));
             try {
                 assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
-                retention.purgeExpiredFiles();
-                retention.purgeExpiredStaging();
+                Instant eligibleAfterTerminal = Instant.now().plus(Duration.ofDays(366));
+                retention.purgeExpiredFiles(eligibleAfterTerminal.minus(Duration.ofDays(90)), eligibleAfterTerminal, 100);
+                retention.purgeExpiredStaging(eligibleAfterTerminal.minus(Duration.ofDays(365)), eligibleAfterTerminal, 500);
                 assertThat(fileContentRetained(fixture.org, terminalRun.id())).isTrue();
                 assertThat(stagingValuesRetained(fixture.org, terminalRun.id())).isTrue();
                 assertThat(fileContentRetained(fixture.org, activeRun.id())).isTrue();
@@ -147,8 +158,9 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
             holder.get(20, TimeUnit.SECONDS);
         }
 
-        retention.purgeExpiredFiles();
-        retention.purgeExpiredStaging();
+        Instant eligibleAfterTerminal = Instant.now().plus(Duration.ofDays(366));
+        retention.purgeExpiredFiles(eligibleAfterTerminal.minus(Duration.ofDays(90)), eligibleAfterTerminal, 100);
+        retention.purgeExpiredStaging(eligibleAfterTerminal.minus(Duration.ofDays(365)), eligibleAfterTerminal, 500);
         assertThat(fileContentRetained(fixture.org, terminalRun.id())).isFalse();
         assertThat(stagingValuesRetained(fixture.org, terminalRun.id())).isFalse();
         assertThat(fileContentRetained(fixture.org, activeRun.id())).isTrue();
@@ -160,6 +172,116 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
                 .param("org", fixture.org).param("file", terminalFile).query(byte[].class).single()).containsExactly(HASH);
         assertThat(jdbc.sql("SELECT raw_row_sha256 FROM stockrescue.data_import_staging_row WHERE org_id=:org AND run_id=:run")
                 .param("org", fixture.org).param("run", terminalRun.id()).query(byte[].class).single()).containsExactly(HASH);
+    }
+
+    @Test
+    void inactiveRunExpirySkipsConcurrentWorkAndWritesSystemAudit() throws Exception {
+        var fixture = new Fixture();
+        var run = ImportRun.uploaded(fixture.org, UUID.randomUUID(), fixture.source, null, ImportDataset.PRODUCTS);
+        runs.create(run, fixture.actor, fixture.membership, fixture.audit("data-import-run", run.id(), "IMPORT_RUN_CREATED"));
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var template = new TransactionTemplate(transactions);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var holder = executor.submit(() -> template.executeWithoutResult(status -> {
+                jdbc.sql("SELECT id FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run FOR UPDATE")
+                        .param("org", fixture.org).param("run", run.id()).query(UUID.class).single();
+                locked.countDown();
+                try {
+                    if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("retention test lock timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("retention test lock interrupted", interrupted);
+                }
+            }));
+            try {
+                assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+                Instant simulatedIdleRun = Instant.now().plus(Duration.ofDays(31));
+                retentionService.runCycle(simulatedIdleRun);
+                assertThat(runStatus(fixture.org, run.id())).isEqualTo("UPLOADED");
+            } finally {
+                release.countDown();
+            }
+            holder.get(20, TimeUnit.SECONDS);
+        }
+
+        assertThat(retentionService.runCycle(Instant.now().plus(Duration.ofDays(31)))).isEqualTo(1);
+        assertThat(runStatus(fixture.org, run.id())).isEqualTo("ABORTED");
+        assertThat(jdbc.sql("SELECT failure_code FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run")
+                .param("org", fixture.org).param("run", run.id()).query(String.class).single()).isEqualTo("IMPORT_RUN_EXPIRED");
+        assertThat(jdbc.sql("""
+                SELECT actor_type,actor_user_id IS NULL FROM stockrescue.audit_entry
+                WHERE org_id=:org AND resource_id=:run AND action='IMPORT_RUN_EXPIRED'
+                """).param("org", fixture.org).param("run", run.id()).query((row, index) ->
+                        java.util.List.of(row.getString(1), row.getBoolean(2))).single())
+                .containsExactly("SYSTEM", true);
+        assertThatThrownBy(() -> runs.transition(run.scanned(), run.version())).isInstanceOf(ImportRunConflict.class);
+    }
+
+    @Test
+    void boundedRetentionDrainsOneHundredThousandStagingRowsAndReleasesQuota() {
+        var fixture = new Fixture();
+        var run = ImportRun.uploaded(fixture.org, UUID.randomUUID(), fixture.source, null, ImportDataset.PRODUCTS);
+        runs.create(run, fixture.actor, fixture.membership, fixture.audit("data-import-run", run.id(), "IMPORT_RUN_CREATED"));
+        UUID file = insertExpiredFile(fixture, run);
+        var scanned = run.scanned();
+        runs.completeScan(scanned, run.version(), java.util.List.of("externalId"), ',', 100_000);
+        jdbc.sql("""
+                INSERT INTO stockrescue.data_import_staging_row(org_id,run_id,file_id,record_number,raw_values,
+                    raw_row_sha256,staged_at)
+                SELECT :org,:run,:file,n,jsonb_build_object('externalId',n::text),:hash,
+                    clock_timestamp()-INTERVAL '366 days'
+                FROM generate_series(1,100000) AS n
+                """).param("org", fixture.org).param("run", run.id()).param("file", file).param("hash", HASH).update();
+        runs.transition(scanned.abort(), scanned.version());
+
+        Instant simulatedRetentionDate = Instant.now().plus(Duration.ofDays(366));
+        long startedAt = System.nanoTime();
+        int cycles = 0;
+        while (stagedRawValueCount(fixture.org, run.id()) > 0 && cycles < 6) {
+            retentionService.runCycle(simulatedRetentionDate);
+            cycles++;
+        }
+        long drainSeconds = Duration.ofNanos(System.nanoTime() - startedAt).toSeconds();
+
+        assertThat(stagedRawValueCount(fixture.org, run.id())).isZero();
+        assertThat(cycles).isLessThanOrEqualTo(5);
+        assertThat(drainSeconds).isLessThan(120);
+        assertThat(jdbc.sql("SELECT staged_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", fixture.org).query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT raw_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", fixture.org).query(Long.class).single()).isZero();
+
+        var replacement = ImportRun.uploaded(fixture.org, UUID.randomUUID(), fixture.source, null, ImportDataset.PRODUCTS);
+        runs.create(replacement, fixture.actor, fixture.membership,
+                fixture.audit("data-import-run", replacement.id(), "IMPORT_RUN_CREATED"));
+        UUID replacementFile = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO stockrescue.data_import_file(id,org_id,run_id,original_filename,media_type,
+                    byte_size,raw_sha256,content)
+                VALUES (:id,:org,:run,'replacement.csv','text/csv',1,:hash,:content)
+                """).param("id", replacementFile).param("org", fixture.org).param("run", replacement.id())
+                .param("hash", HASH).param("content", new byte[] {1}).update();
+        var replacementScanned = replacement.scanned();
+        runs.completeScan(replacementScanned, replacement.version(), java.util.List.of("externalId"), ',', 1);
+        jdbc.sql("""
+                INSERT INTO stockrescue.data_import_staging_row(org_id,run_id,file_id,record_number,raw_values,raw_row_sha256)
+                VALUES (:org,:run,:file,1,CAST(:values AS jsonb),:hash)
+                """).param("org", fixture.org).param("run", replacement.id()).param("file", replacementFile)
+                .param("values", "{\"externalId\":\"REPLACEMENT\"}").param("hash", HASH).update();
+        assertThat(stagedRawValueCount(fixture.org, replacement.id())).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT raw_bytes>0 AND staged_bytes>0 FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", fixture.org).query(Boolean.class).single()).isTrue();
+    }
+
+    private long stagedRawValueCount(UUID organization, UUID run) {
+        return jdbc.sql("SELECT count(*) FROM stockrescue.data_import_staging_row WHERE org_id=:org AND run_id=:run AND raw_values IS NOT NULL")
+                .param("org", organization).param("run", run).query(Long.class).single();
+    }
+
+    private String runStatus(UUID organization, UUID run) {
+        return jdbc.sql("SELECT status FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run")
+                .param("org", organization).param("run", run).query(String.class).single();
     }
 
     private UUID insertExpiredFile(Fixture fixture, ImportRun run) {

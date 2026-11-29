@@ -36,7 +36,7 @@ export function initialColumnTargets(
 }
 
 export function isTerminalImportStatus(status?: ImportRunStatus) {
-  return status === 'COMMITTED' || status === 'RECONCILED' || status === 'REJECTED'
+  return status === 'COMMITTED' || status === 'RECONCILED' || status === 'DUPLICATE' || status === 'REJECTED'
     || status === 'FAILED_TERMINAL' || status === 'ABORTED'
 }
 
@@ -62,6 +62,7 @@ export function statusDescription(status?: ImportRunStatus) {
     case 'COMMITTING': return 'Activation is in progress. Check the durable run status before retrying.'
     case 'COMMITTED': return 'The business data is committed. Event delivery is shown separately.'
     case 'RECONCILED': return 'The opening count is activated and reconciled.'
+    case 'DUPLICATE': return 'Equivalent data already has a committed activation. Open the original run to review its outcome.'
     case 'REJECTED': return 'The server rejected this import. Review the saved validation result.'
     case 'FAILED_RECOVERABLE': return 'The last operation can be recovered. Check the saved run before repeating it.'
     case 'FAILED_TERMINAL': return 'This run cannot be resumed. Correct the source and upload a new file.'

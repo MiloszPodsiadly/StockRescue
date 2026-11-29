@@ -28,9 +28,18 @@ public class SalesHistoryErrorHandler {
 
     @ExceptionHandler(SalesHistoryFailure.class)
     public ResponseEntity<ApiProblem> failure(SalesHistoryFailure failure) {
-        return failure.kind() == SalesHistoryFailure.Kind.INVALID_INPUT
-                ? response(HttpStatus.BAD_REQUEST, ProblemCode.INVALID_REQUEST, "Review the historical observation request fields.")
-                : response(HttpStatus.CONFLICT, ProblemCode.IMPORT_CONFLICT, "The historical observation changed or conflicts with an existing source.");
+        return switch (failure.kind()) {
+            case INVALID_INPUT -> response(HttpStatus.BAD_REQUEST, ProblemCode.INVALID_REQUEST,
+                    "Review the historical observation request fields.");
+            case DATE_NOT_CLOSED -> response(HttpStatus.UNPROCESSABLE_CONTENT, ProblemCode.IMPORT_HISTORICAL_DATE_NOT_CLOSED,
+                    "The business date is no longer a closed store-local date. Create a new import for a fully closed date.");
+            case STALE_REFERENCE -> response(HttpStatus.CONFLICT, ProblemCode.IMPORT_STALE_PREVIEW,
+                    "The store, product or timezone changed after review. Reload the current data and review the observation again.");
+            case SOURCE_IDENTITY_CONFLICT -> response(HttpStatus.CONFLICT, ProblemCode.IMPORT_SOURCE_IDENTITY_CONFLICT,
+                    "This source identity already records different historical data. Correct the source or review the existing observation.");
+            case CONFLICT -> response(HttpStatus.CONFLICT, ProblemCode.IMPORT_CONFLICT,
+                    "The historical observation changed while this request was processed. Reload and review the current observation.");
+        };
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

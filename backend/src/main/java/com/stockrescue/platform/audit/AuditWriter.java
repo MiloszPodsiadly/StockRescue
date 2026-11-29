@@ -35,18 +35,37 @@ public class AuditWriter {
 
     public UUID securityChangeWithId(UUID actor, UUID organization, String resourceType, UUID resource, String action,
             Map<String, ?> changes, String reason) {
+        return append(actor, "USER", organization, resourceType, resource, action, changes, reason,
+                correlationId());
+    }
+
+    public UUID systemSecurityChangeWithId(UUID organization, String resourceType, UUID resource, String action,
+            Map<String, ?> changes, String reason) {
+        return append(null, "SYSTEM", organization, resourceType, resource, action, changes, reason,
+                "system-data-import-retention");
+    }
+
+    private UUID append(UUID actor, String actorType, UUID organization, String resourceType, UUID resource,
+            String action, Map<String, ?> changes, String reason, String correlationId) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Audit must participate in the command transaction");
         }
         UUID id = UUID.randomUUID();
         jdbc.sql("""
-                INSERT INTO stockrescue.audit_entry(id,actor_user_id,org_id,resource_type,resource_id,action,changes,reason,correlation_id)
-                VALUES (:id,:actor,:org,:type,:resource,:action,CAST(:changes AS jsonb),:reason,:correlation)
+                INSERT INTO stockrescue.audit_entry(id,actor_user_id,actor_type,org_id,resource_type,resource_id,
+                    action,changes,reason,correlation_id)
+                VALUES (:id,:actor,:actorType,:org,:type,:resource,:action,CAST(:changes AS jsonb),:reason,:correlation)
                 """)
-                .param("id", id).param("actor", actor).param("action", action)
+                .param("id", id).param("actor", actor, java.sql.Types.OTHER).param("actorType", actorType)
+                .param("action", action)
                 .param("org", organization, java.sql.Types.OTHER).param("type", resourceType).param("resource", resource)
                 .param("changes", json.writeValueAsString(changes)).param("reason", reason, java.sql.Types.VARCHAR)
-                .param("correlation", MDC.get("correlationId")).update();
+                .param("correlation", correlationId).update();
         return id;
+    }
+
+    private static String correlationId() {
+        String current = MDC.get("correlationId");
+        return current == null || current.isBlank() ? "system-data-import-retention" : current;
     }
 }

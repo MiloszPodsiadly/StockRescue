@@ -27,7 +27,8 @@ public enum ImportTemplate {
             optional("supplier_reference", Kind.TEXT), optional("source_evidence_reference", Kind.TEXT))),
     OPENING_STOCK(List.of(
             required("store", Kind.IDENTIFIER), required("sku", Kind.SKU), required("lot", Kind.IDENTIFIER),
-            required("storage_location", Kind.IDENTIFIER), required("quantity", Kind.QUANTITY_EA),
+            optional("manufacturer_identity_key", Kind.TEXT), required("storage_location", Kind.IDENTIFIER),
+            required("quantity", Kind.QUANTITY_EA),
             required("as_of_date", Kind.DATE), required("source_reference", Kind.TEXT))),
     DAILY_SALES(List.of(
             required("store", Kind.IDENTIFIER), required("sku", Kind.SKU), required("local_date", Kind.DATE),

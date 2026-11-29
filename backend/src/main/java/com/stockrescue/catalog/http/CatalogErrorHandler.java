@@ -25,6 +25,8 @@ public class CatalogErrorHandler {
     public ResponseEntity<ApiProblem> failure(CatalogFailure failure) {
         return switch (failure.kind()) {
             case CONFLICT -> conflict();
+            case AMBIGUOUS_LOT_IDENTITY -> response(HttpStatus.CONFLICT,ProblemCode.AMBIGUOUS_LOT_IDENTITY,
+                    "More than one manufacturer lot matches this code. Select the confirmed manufacturer identity key and review the request again.");
             case INACTIVE -> response(HttpStatus.CONFLICT,ProblemCode.CATALOG_INACTIVE,"This catalog record or its parent is archived. Review saved history.");
             case GTIN_REVIEW_REQUIRED -> response(HttpStatus.CONFLICT,ProblemCode.GTIN_REVIEW_REQUIRED,
                     "Potential matches for this GTIN changed. Review the current catalog matches before creating this product.");

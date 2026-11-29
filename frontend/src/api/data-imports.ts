@@ -165,11 +165,20 @@ export async function approveImportCutover(organizationId: string, runId: string
   return data
 }
 
-export async function activateImportRun(organizationId: string, runId: string, signal: AbortSignal) {
+export async function activateImportRun(organizationId: string, runId: string,
+  body: components['schemas']['ActivateImportRequest'], signal: AbortSignal) {
   const { data, error, response } = await api.POST(`${base}/runs/{runId}/activate`, {
-    params: { path: { organizationId, runId }, ...await csrf(signal) }, signal: requestSignal(signal, 95_000),
+    params: { path: { organizationId, runId }, ...await csrf(signal) }, body, signal: requestSignal(signal, 95_000),
   })
   signal.throwIfAborted()
+  if (!data) throw new ApiError(response, error)
+  return data
+}
+
+export async function getImportActivationOutcome(organizationId: string, runId: string, signal: AbortSignal) {
+  const { data, error, response } = await api.GET(`${base}/runs/{runId}/activation-outcome`, {
+    params: { path: { organizationId, runId } }, signal: requestSignal(signal),
+  })
   if (!data) throw new ApiError(response, error)
   return data
 }

@@ -1,3 +1,5 @@
+import { clearDataImportUploadIntents } from './data-import-upload-intent'
+
 type Change = 'changed' | 'expired'
 const listeners = new Set<(change: Change) => void>()
 const accessListeners = new Set<(organizationId: string) => void>()
@@ -8,7 +10,7 @@ function sessionChannel() {
     channel = new BroadcastChannel('stockrescue-session')
     channel.onmessage = event => {
       if (event.data === 'changed') {
-        clearLegacyTransferIntents()
+        clearSessionIntents()
         listeners.forEach(listener => { listener('changed') })
       }
     }
@@ -23,8 +25,9 @@ export function clearLegacyTransferIntents() {
     }
   } catch { /* Legacy browser drafts are never read by the server-backed recovery flow. */ }
 }
-export function announceSessionChange() { clearLegacyTransferIntents(); channel?.postMessage('changed') }
-export function sessionExpired() { clearLegacyTransferIntents(); listeners.forEach(listener => { listener('expired') }) }
+function clearSessionIntents() { clearLegacyTransferIntents(); clearDataImportUploadIntents() }
+export function announceSessionChange() { clearSessionIntents(); channel?.postMessage('changed') }
+export function sessionExpired() { clearSessionIntents(); listeners.forEach(listener => { listener('expired') }) }
 export function accessChanged(organizationId: string) { accessListeners.forEach(listener => { listener(organizationId) }) }
 export function subscribeAccessChanges(listener: (organizationId: string) => void) { accessListeners.add(listener); return () => { accessListeners.delete(listener) } }
 export function subscribeSessionChanges(listener: (change: Change) => void) {

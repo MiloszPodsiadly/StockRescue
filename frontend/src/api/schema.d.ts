@@ -261,6 +261,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/activation-outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the durable outcome of an already committed import with current read authorization */
+        get: operations["getDataImportActivationOutcome"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{organizationId}/data-imports/runs/{runId}/cutover-approval": {
         parameters: {
             query?: never;
@@ -2227,19 +2244,38 @@ export interface components {
             /** Format: uuid */
             runId?: string;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
             /** Format: int64 */
             version?: number;
         };
         AcceptInvitationRequest: {
             token: string;
         };
+        ActivateImportRequest: {
+            /** Format: uuid */
+            approvalId?: string;
+            /** Format: uuid */
+            countManifestId?: string;
+            expectedPreviewSha256: string;
+            /** Format: int64 */
+            expectedRunVersion: number;
+            /** Format: uuid */
+            manifestId: string;
+        };
         ActivationResult: {
             /** Format: date-time */
             activatedAt?: string;
+            /** Format: uuid */
+            approvalId?: string;
+            /** Format: uuid */
+            countManifestId?: string;
             /** @enum {string} */
             dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
+            /** Format: int64 */
+            expectedRunVersion?: number;
             idempotentReplay?: boolean;
+            /** Format: uuid */
+            manifestId?: string;
             outcome?: {
                 [key: string]: unknown;
             };
@@ -2247,7 +2283,7 @@ export interface components {
             /** Format: uuid */
             runId?: string;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
         };
         AllocationPageResponse: {
             hasMore: boolean;
@@ -2270,7 +2306,7 @@ export interface components {
         };
         ApiProblem: {
             /** @enum {string} */
-            code: "ACCESS_DENIED" | "ACCESS_CONFLICT" | "ACCESS_RATE_LIMITED" | "ALLOCATION_UNAVAILABLE" | "AUTH_RATE_LIMITED" | "AUTH_REQUIRED" | "CSRF_INVALID" | "CATALOG_CONFLICT" | "CATALOG_INACTIVE" | "GTIN_REVIEW_REQUIRED" | "CONFIGURATION_CONFLICT" | "CONFIGURATION_INACTIVE" | "INCOMPATIBLE_ZONES" | "IDEMPOTENCY_CONFLICT" | "INSUFFICIENT_STOCK" | "INTERNAL_ERROR" | "IMPORT_CONFLICT" | "IMPORT_INVALID_CSV" | "IMPORT_QUOTA_EXCEEDED" | "IMPORT_RATE_LIMITED" | "INVALID_CORRELATION_ID" | "INVALID_CREDENTIALS" | "INVALID_REQUEST" | "INVITATION_UNAVAILABLE" | "INVENTORY_CONFLICT" | "INVENTORY_FROZEN" | "INVENTORY_INACTIVE" | "INVENTORY_NOT_INITIALIZED" | "LOT_NOT_ELIGIBLE" | "NO_FUTURE_REVISIONS" | "ONBOARDING_CONFLICT" | "ORGANIZATION_REQUIRED" | "REQUEST_TOO_LARGE" | "RECEIPT_ALREADY_RECORDED" | "RESOURCE_NOT_FOUND" | "SERVICE_UNAVAILABLE" | "SCHEDULED_REVISIONS_PENDING" | "SESSION_EXPIRED" | "STORE_CONFLICT" | "STORE_INACTIVE" | "ZONE_IMPACT_CHANGED" | "ZONE_HAS_ACTIVE_LOCATIONS";
+            code: "ACCESS_DENIED" | "ACCESS_CONFLICT" | "ACCESS_RATE_LIMITED" | "ALLOCATION_UNAVAILABLE" | "AMBIGUOUS_LOT_IDENTITY" | "AUTH_RATE_LIMITED" | "AUTH_REQUIRED" | "CSRF_INVALID" | "CATALOG_CONFLICT" | "CATALOG_INACTIVE" | "GTIN_REVIEW_REQUIRED" | "CONFIGURATION_CONFLICT" | "CONFIGURATION_INACTIVE" | "INCOMPATIBLE_ZONES" | "IDEMPOTENCY_CONFLICT" | "INSUFFICIENT_STOCK" | "INTERNAL_ERROR" | "IMPORT_CONFLICT" | "IMPORT_ACTIVATION_LIMIT" | "IMPORT_CUTOVER_ALREADY_ACTIVATED" | "IMPORT_CUTOVER_INDEPENDENT_APPROVER_REQUIRED" | "IMPORT_CUTOVER_SAFETY_EVIDENCE_CHANGED" | "IMPORT_HISTORICAL_DATE_NOT_CLOSED" | "IMPORT_INVALID_CSV" | "IMPORT_INVALID_TRANSITION" | "IMPORT_QUOTA_EXCEEDED" | "IMPORT_RATE_LIMITED" | "IMPORT_RUN_EXPIRED" | "IMPORT_SOURCE_IDENTITY_CONFLICT" | "IMPORT_STALE_PREVIEW" | "INVALID_CORRELATION_ID" | "INVALID_CREDENTIALS" | "INVALID_REQUEST" | "INVITATION_UNAVAILABLE" | "INVENTORY_CONFLICT" | "INVENTORY_FROZEN" | "INVENTORY_INACTIVE" | "INVENTORY_NOT_INITIALIZED" | "LOT_NOT_ELIGIBLE" | "NO_FUTURE_REVISIONS" | "ONBOARDING_CONFLICT" | "ORGANIZATION_REQUIRED" | "REQUEST_TOO_LARGE" | "RECEIPT_ALREADY_RECORDED" | "RESOURCE_NOT_FOUND" | "SERVICE_UNAVAILABLE" | "SCHEDULED_REVISIONS_PENDING" | "SESSION_EXPIRED" | "STORE_CONFLICT" | "STORE_INACTIVE" | "ZONE_IMPACT_CHANGED" | "ZONE_HAS_ACTIVE_LOCATIONS";
             correlationId: string;
             detail: string;
             /** Format: int32 */
@@ -2442,7 +2478,7 @@ export interface components {
             /** Format: uuid */
             runId?: string;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
         };
         CorrectLotMetadataRequest: {
             dateMarking: components["schemas"]["DateMarkingRequest"];
@@ -2587,13 +2623,15 @@ export interface components {
             approvalId?: string;
             /** Format: date-time */
             approvedAt?: string;
+            /** Format: uuid */
+            countManifestId?: string;
             idempotentReplay?: boolean;
             previewSha256?: string;
             /** Format: uuid */
             runId?: string;
             scopeSha256?: string;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
         };
         DataImportEventDelivery: {
             /** Format: int32 */
@@ -3236,7 +3274,7 @@ export interface components {
             /** Format: int32 */
             schemaVersion?: number;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
         };
         MemberPage: {
             hasMore: boolean;
@@ -3480,7 +3518,7 @@ export interface components {
             /** Format: int32 */
             schemaVersion?: number;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
             /** Format: int32 */
             validationRevision?: number;
             /** Format: int32 */
@@ -3812,7 +3850,7 @@ export interface components {
             /** Format: int32 */
             sourceRecordCount?: number;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
             /** Format: uuid */
             storeId?: string;
             storeName?: string;
@@ -3824,13 +3862,20 @@ export interface components {
             warningCount?: number;
         };
         RunView: {
+            allowedActions?: ("READ_RUN" | "READ_RAW_ROWS" | "READ_MAPPING" | "READ_ISSUES" | "DOWNLOAD_ISSUE_REPORT" | "READ_PREVIEW" | "READ_EVENT_DELIVERY" | "RECOVER_ACTIVATION_OUTCOME" | "REDRIVE_EVENT" | "EDIT_MAPPING" | "VALIDATE" | "CREATE_PREVIEW" | "CONFIRM_PREVIEW" | "APPROVE_CUTOVER" | "ACTIVATE" | "ABORT")[];
+            /** Format: uuid */
+            approvalId?: string;
             /** Format: int32 */
             blockingCount?: number;
+            /** Format: uuid */
+            countManifestId?: string;
             /** Format: date-time */
             createdAt?: string;
             /** @enum {string} */
             dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
             delimiter?: string;
+            /** Format: uuid */
+            duplicateOfRunId?: string;
             failureCode?: string;
             fileName?: string;
             fileRetained?: boolean;
@@ -3843,11 +3888,13 @@ export interface components {
             /** Format: int32 */
             nextAfterRecordNumber?: number;
             previewConfirmed?: boolean;
+            /** Format: uuid */
+            previewManifestId?: string;
             previewSha256?: string;
             /** Format: uuid */
             reconciliationRunId?: string;
             /** @enum {string} */
-            retryStatus?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            retryStatus?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
             rows?: components["schemas"]["StagedRowResponse"][];
             /** Format: uuid */
             runId?: string;
@@ -3856,7 +3903,7 @@ export interface components {
             /** Format: int32 */
             sourceRecordCount?: number;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
             /** Format: uuid */
             storeId?: string;
             /** Format: date-time */
@@ -4113,6 +4160,8 @@ export interface components {
             headers?: string[];
             /** Format: int32 */
             maximumColumnCount?: number;
+            /** Format: int32 */
+            maximumDatasetRecordCount?: number;
             /** Format: int32 */
             maximumFieldCodePoints?: number;
             /** Format: int32 */
@@ -4635,7 +4684,7 @@ export interface components {
             /** Format: uuid */
             runId?: string;
             /** @enum {string} */
-            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+            status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
             /** Format: int32 */
             validatedRecordCount?: number;
             /** Format: int32 */
@@ -5865,7 +5914,7 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 dataset?: "STORES" | "PRODUCTS" | "LOTS" | "OPENING_STOCK" | "DAILY_SALES" | "AVAILABILITY";
-                status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
+                status?: "UPLOADED" | "SCANNED" | "MAPPED" | "VALIDATING" | "VALIDATED" | "VALIDATED_WITH_WARNINGS" | "PREVIEWED" | "READY_TO_COMMIT" | "COMMITTING" | "COMMITTED" | "RECONCILED" | "DUPLICATE" | "REJECTED" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "ABORTED";
                 sourceId?: string;
                 storeId?: string;
             };
@@ -6169,9 +6218,13 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivateImportRequest"];
+            };
+        };
         responses: {
-            /** @description Previously activated result returned without duplicate effects */
+            /** @description Exact activation replay or equivalent prior activation returned without duplicate effects */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6182,6 +6235,101 @@ export interface operations {
             };
             /** @description Reviewed import activated */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationResult"];
+                };
+            };
+            /** @description Invalid import parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSRF or action denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Organization, source, store or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Changed replay or storage quota conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload exceeds the byte or organization storage limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description CSV structure is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+            /** @description Upload processing capacity is full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiProblem"];
+                };
+            };
+        };
+    };
+    getDataImportActivationOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organizationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -2,6 +2,7 @@ package com.stockrescue.dataimports.application;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +32,7 @@ import com.stockrescue.dataimports.domain.ImportDataset;
 import com.stockrescue.dataimports.domain.ImportRun;
 import com.stockrescue.dataimports.domain.ImportRunStatus;
 import com.stockrescue.dataimports.persistence.ImportActivationRepository;
+import com.stockrescue.dataimports.persistence.ImportProcessingRepository;
 import com.stockrescue.dataimports.persistence.ImportRunRepository;
 import com.stockrescue.dataimports.messaging.DataImportActivatedEvent;
 import com.stockrescue.dataimports.messaging.DataImportEventCodec;
@@ -47,10 +49,13 @@ import com.stockrescue.saleshistory.domain.ObservationKind;
 import com.stockrescue.stores.application.OperationalConfiguration.TemperatureClass;
 import com.stockrescue.stores.application.StoreService;
 import com.stockrescue.stores.domain.StoreData;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import org.slf4j.MDC;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -58,10 +63,10 @@ import tools.jackson.databind.ObjectMapper;
 /** Atomically activates one exact reviewed run through the owning domain application services. */
 @Service
 public class ImportActivationService {
-    private static final int MAX_ACTIVATION_RECORDS = 500;
     private final AccessPolicy access;
     private final ImportRunRepository runs;
     private final ImportProcessingService processing;
+    private final ImportProcessingRepository processingRepository;
     private final StoreService stores;
     private final ProductService products;
     private final LotService lots;
@@ -75,17 +80,20 @@ public class ImportActivationService {
     private final ObjectMapper json;
     private final DataImportEventCodec eventCodec;
     private final Clock clock;
-    private final int activationLimit;
+    private final ImportCapacityPolicy capacity;
+    private final ImportRunActionPolicy actions;
 
     public ImportActivationService(AccessPolicy access, ImportRunRepository runs, ImportProcessingService processing,
+            ImportProcessingRepository processingRepository,
             StoreService stores, ProductService products, LotService lots, SourceEvidenceService sourceEvidence,
             ImportActivationRepository activation, InventoryOpeningPort inventory,
             InventoryReconciliationService reconciliations, SalesHistoryService salesHistory, AuditWriter audit, ObjectMapper json,
-            DataImportEventCodec eventCodec, Clock clock, DataImportMetrics metrics,
-            @Value("${stockrescue.data-import.activation.max-records:500}") int activationLimit) {
+            DataImportEventCodec eventCodec, Clock clock, DataImportMetrics metrics, ImportCapacityPolicy capacity,
+            ImportRunActionPolicy actions) {
         this.access = access;
         this.runs = runs;
         this.processing = processing;
+        this.processingRepository = processingRepository;
         this.stores = stores;
         this.products = products;
         this.lots = lots;
@@ -99,15 +107,16 @@ public class ImportActivationService {
         this.eventCodec=eventCodec;
         this.clock=clock;
         this.metrics=metrics;
-        this.activationLimit = Math.max(1, Math.min(MAX_ACTIVATION_RECORDS, activationLimit));
+        this.capacity=capacity;
+        this.actions=actions;
     }
 
     @Transactional(timeout = 90, isolation = Isolation.READ_COMMITTED)
-    public ActivationResult activate(UUID actor, UUID organization, UUID runId) {
+    public ActivationResult activate(UUID actor, UUID organization, UUID runId, ActivateImportRequest request) {
         var sample = metrics.start();
         boolean succeeded = false;
         try {
-            var result = activateImport(actor, organization, runId);
+            var result = activateImport(actor, organization, runId, intent(request));
             succeeded = true;
             return result;
         } finally {
@@ -115,33 +124,67 @@ public class ImportActivationService {
         }
     }
 
-    private ActivationResult activateImport(UUID actor, UUID organization, UUID runId) {
+    private ActivationResult activateImport(UUID actor, UUID organization, UUID runId, ActivationIntent intent) {
         var run = runs.findForUpdate(organization, runId).orElseThrow(OrganizationUnavailableException::new);
         OrganizationAccess membership = authorize(actor, organization, run);
         if (run.status() == ImportRunStatus.COMMITTED || run.status() == ImportRunStatus.RECONCILED) {
             var saved = activation.outcome(organization, runId).orElseThrow(OrganizationUnavailableException::new);
-            if (!MessageDigest.isEqual(saved.previewDigest(), run.previewDigest())) conflict();
+            if (!matches(saved, intent)) conflict();
             metrics.replayed(DataImportMetrics.RecoveryOperation.ACTIVATION);
             return result(run, saved, true);
         }
+        if (run.status() == ImportRunStatus.DUPLICATE) {
+            if (!matchesDuplicateIntent(organization, run, intent)) conflict();
+            var original = requireOriginalSemanticActivation(organization, run, run.duplicateOfRunId(),
+                    run.duplicateSemanticSha256());
+            var saved = activation.outcome(organization, original.id()).orElseThrow(OrganizationUnavailableException::new);
+            return result(run, saved, false);
+        }
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.ACTIVATE);
+        if (intent.expectedRunVersion() != run.version() || run.previewDigest() == null
+                || !MessageDigest.isEqual(intent.previewDigest(), run.previewDigest())) stalePreview();
         if (run.status() != ImportRunStatus.READY_TO_COMMIT
                 || !List.of(ImportDataset.STORES, ImportDataset.PRODUCTS, ImportDataset.LOTS,
-                        ImportDataset.OPENING_STOCK, ImportDataset.DAILY_SALES, ImportDataset.AVAILABILITY).contains(run.dataset())) conflict();
+                        ImportDataset.OPENING_STOCK, ImportDataset.DAILY_SALES, ImportDataset.AVAILABILITY).contains(run.dataset())) stalePreview();
+        boolean opening = run.dataset() == ImportDataset.OPENING_STOCK;
+        if (opening ? intent.countManifestId() == null || intent.approvalId() == null
+                : intent.countManifestId() != null || intent.approvalId() != null) invalid();
         var runDetail = runs.detail(organization, runId).orElseThrow(OrganizationUnavailableException::new);
-        if (runDetail.sourceRecordCount() > activationLimit) {
-            throw new ImportFailure(ImportFailure.Kind.ACTIVATION_LIMIT);
-        }
+        int activationLimit = capacity.maximumActivationRecords(run.dataset());
+        capacity.requireWithinLimit(run.dataset(), runDetail.sourceRecordCount());
 
-        var plan = processing.activationPlan(actor, organization, run);
+        var plan = processing.activationPlan(actor, organization, run, intent.manifestId(),
+                intent.countManifestId(), intent.approvalId());
+        if (!plan.manifest().id().equals(intent.manifestId())
+                || !MessageDigest.isEqual(plan.manifest().previewDigest(), intent.previewDigest())
+                || opening && (plan.countManifest() == null || plan.approval() == null
+                        || !plan.countManifest().id().equals(intent.countManifestId())
+                        || !plan.approval().id().equals(intent.approvalId()))) stalePreview();
         if (plan.rows().isEmpty() || plan.rows().size() != runDetail.sourceRecordCount()
                 || plan.rows().size() > activationLimit) {
             throw new ImportFailure(ImportFailure.Kind.ACTIVATION_LIMIT);
         }
 
+        byte[] semanticSha256 = semanticFingerprint(organization, run, plan);
+        UUID originalRunId = activation.claimSemanticActivation(organization, run.sourceId(), run.dataset(),
+                run.storeId(), semanticSha256, run.id());
+        if (!originalRunId.equals(run.id())) {
+            var original = requireOriginalSemanticActivation(organization, run, originalRunId, semanticSha256);
+            var saved = activation.outcome(organization, originalRunId).orElseThrow(OrganizationUnavailableException::new);
+            audit.securityChangeWithId(actor, organization, "data-import-run", runId,
+                    "IMPORT_DUPLICATE_DETECTED", Map.of("originalRunId", originalRunId,
+                            "dataset", run.dataset().name(), "semanticSha256", hex(semanticSha256)),
+                    "Equivalent import already has a committed activation");
+            var duplicate = run.duplicateOf(originalRunId, semanticSha256);
+            runs.transition(duplicate, run.version());
+            return result(duplicate, saved, false);
+        }
+        if (!plan.reviewedPreviewCurrent()) stalePreview();
+
         var committing = run.committing(run.previewDigest());
         runs.transition(committing, run.version());
         if (run.dataset() == ImportDataset.OPENING_STOCK) {
-            return activateOpening(actor, organization, run, committing, membership, plan);
+            return activateOpening(actor, organization, run, committing, membership, plan, intent.expectedRunVersion());
         }
         int created = 0;
         int reused = 0;
@@ -179,7 +222,8 @@ public class ImportActivationService {
                 "IMPORT_ACTIVATED", Map.of("outcome", "SUCCEEDED", "dataset", run.dataset().name(),
                         "previewSha256", hex(run.previewDigest()), "recordCount", plan.rows().size(),
                         "createdCount", created, "reusedCount", reused), "Reviewed data import activated");
-        activation.insertOutcome(organization, runId, run.storeId(), run.previewDigest(), outcome, auditId,
+        activation.insertOutcome(organization, runId, run.storeId(), plan.manifest().id(), intent.expectedRunVersion(),
+                run.previewDigest(), outcome, auditId,
                 membership.membershipId(), actor);
         var committed=committing.committed();
         var eventRecord=event(organization,runId,committed.version(),auditId,run.dataset(),run.storeId(),
@@ -191,7 +235,7 @@ public class ImportActivationService {
     }
 
     private ActivationResult activateOpening(UUID actor,UUID organization,ImportRun run,ImportRun committing,
-            OrganizationAccess membership,ImportProcessingService.ActivationPlan plan) {
+            OrganizationAccess membership,ImportProcessingService.ActivationPlan plan,long expectedRunVersion) {
         if(plan.countManifest()==null || plan.approval()==null || plan.rows().isEmpty()
                 || plan.rows().size()!=plan.countManifest().declaredPositionCount()) conflict();
         OpeningBalanceResult posted;
@@ -232,8 +276,9 @@ public class ImportActivationService {
                         "previewSha256",hex(run.previewDigest()),"recordCount",plan.rows().size(),
                         "openingBalanceCount",posted.countLineCount(),"physicalUnits",posted.totalUnits(),
                         "reconciliationRunId",reconciliation.id()),"Approved opening import activated and reconciled");
-        activation.insertOpeningOutcome(organization,run.id(),run.storeId(),plan.approval().id(),run.previewDigest(),
-                plan.countManifest().scopeDigest(),outcome,outcomeAudit,membership.membershipId(),actor);
+        activation.insertOpeningOutcome(organization,run.id(),run.storeId(),plan.manifest().id(),expectedRunVersion,
+                plan.countManifest().id(),plan.approval().id(),run.previewDigest(),plan.countManifest().scopeDigest(),
+                outcome,outcomeAudit,membership.membershipId(),actor);
         var committed=committing.committed();
         var reconciled=committed.reconciled(reconciliation.id());
         var eventRecord=event(organization,run.id(),reconciled.version(),outcomeAudit,run.dataset(),run.storeId(),
@@ -252,8 +297,12 @@ public class ImportActivationService {
         activation.insertCutoverActivation(activationId,organization,run.id(),run.storeId(),plan.countManifest(),
                 plan.approval(),posted.commandId(),posted.movementId(),reconciliation.id(),cutoverAudit,
                 membership.membershipId(),actor);
-        activation.insertCutoverCountLines(organization,run.id(),run.storeId(),activationId,posted.movementId(),
-                cutoverCountLines(plan.rows(),posted.positions()));
+        var cutoverLines = cutoverCountLines(plan.rows(), posted.positions());
+        for (int start = 0; start < cutoverLines.size(); start += ImportActivationRepository.CUTOVER_COUNT_LINE_BATCH_SIZE) {
+            activation.insertCutoverCountLines(organization, run.id(), run.storeId(), activationId, posted.movementId(),
+                    cutoverLines.subList(start, Math.min(start + ImportActivationRepository.CUTOVER_COUNT_LINE_BATCH_SIZE,
+                            cutoverLines.size())));
+        }
         var saved=activation.outcome(organization,run.id()).orElseThrow(OrganizationUnavailableException::new);
         return result(reconciled,saved,false);
     }
@@ -304,6 +353,135 @@ public class ImportActivationService {
         return access.requireOrganizationAction(actor, organization, OrganizationAction.MANAGE_DATA_IMPORTS, true);
     }
 
+    @Transactional(readOnly = true)
+    public ActivationResult recoverOutcome(UUID actor, UUID organization, UUID runId) {
+        var run = runs.find(organization, runId).orElseThrow(OrganizationUnavailableException::new);
+        authorizeRead(actor, organization, run);
+        var outcomeRun = run.status() == ImportRunStatus.DUPLICATE
+                ? requireOriginalSemanticActivation(organization, run, run.duplicateOfRunId(), run.duplicateSemanticSha256())
+                : run;
+        authorizeRead(actor, organization, outcomeRun);
+        var saved = activation.outcome(organization, outcomeRun.id()).orElseThrow(OrganizationUnavailableException::new);
+        return result(run, saved, false);
+    }
+
+    private void authorizeRead(UUID actor, UUID organization, ImportRun run) {
+        if (run.dataset() == ImportDataset.OPENING_STOCK || run.dataset() == ImportDataset.LOTS
+                || run.dataset() == ImportDataset.DAILY_SALES || run.dataset() == ImportDataset.AVAILABILITY) {
+            access.requireStore(actor, organization, run.storeId(), StoreAction.READ_STORE, false);
+        } else {
+            access.requireOrganizationAction(actor, organization, OrganizationAction.MANAGE_DATA_IMPORTS, false);
+        }
+    }
+
+    private static ActivationIntent intent(ActivateImportRequest request) {
+        if (request == null || request.manifestId() == null || request.expectedRunVersion() == null
+                || request.expectedRunVersion() < 0 || request.expectedRunVersion() == Long.MAX_VALUE
+                || request.expectedPreviewSha256() == null) invalid();
+        byte[] digest;
+        try { digest = HexFormat.of().parseHex(request.expectedPreviewSha256()); }
+        catch (IllegalArgumentException malformed) { throw new ImportFailure(ImportFailure.Kind.INVALID_INPUT); }
+        if (digest.length != 32) invalid();
+        return new ActivationIntent(request.manifestId(), digest, request.expectedRunVersion(),
+                request.countManifestId(), request.approvalId());
+    }
+
+    private static boolean matches(ImportActivationRepository.StoredOutcome saved, ActivationIntent intent) {
+        return saved.manifestId().equals(intent.manifestId())
+                && saved.expectedRunVersion() == intent.expectedRunVersion()
+                && java.util.Objects.equals(saved.countManifestId(), intent.countManifestId())
+                && java.util.Objects.equals(saved.approvalId(), intent.approvalId())
+                && MessageDigest.isEqual(saved.previewDigest(), intent.previewDigest());
+    }
+
+    private boolean matchesDuplicateIntent(UUID organization, ImportRun run, ActivationIntent intent) {
+        if (run.version() == 0 || intent.expectedRunVersion() != run.version() - 1
+                || run.previewDigest() == null || !MessageDigest.isEqual(run.previewDigest(), intent.previewDigest())) return false;
+        var manifest = processingRepository.preview(organization, run.id(), run.previewDigest()).orElse(null);
+        if (manifest == null || !manifest.id().equals(intent.manifestId())) return false;
+        if (run.dataset() != ImportDataset.OPENING_STOCK) {
+            return intent.countManifestId() == null && intent.approvalId() == null;
+        }
+        var count = processingRepository.openingManifest(organization, run.id(), run.previewDigest()).orElse(null);
+        var approval = processingRepository.cutoverApproval(organization, run.id(), run.previewDigest()).orElse(null);
+        return count != null && approval != null && count.id().equals(intent.countManifestId())
+                && approval.id().equals(intent.approvalId());
+    }
+
+    private ImportRun requireOriginalSemanticActivation(UUID organization, ImportRun duplicate, UUID originalRunId,
+            byte[] duplicateSemanticSha256) {
+        var original = runs.find(organization, originalRunId).orElseThrow(OrganizationUnavailableException::new);
+        boolean successful = original.status() == ImportRunStatus.COMMITTED
+                || original.status() == ImportRunStatus.RECONCILED;
+        var originalSemanticSha256 = activation.semanticSha256(organization, originalRunId).orElse(null);
+        if (!successful || !sameScope(duplicate, original) || duplicateSemanticSha256 == null
+                || originalSemanticSha256 == null
+                || !MessageDigest.isEqual(duplicateSemanticSha256, originalSemanticSha256)
+                || activation.outcome(organization, originalRunId).isEmpty()) {
+            throw new OrganizationUnavailableException();
+        }
+        return original;
+    }
+
+    private static boolean sameScope(ImportRun left, ImportRun right) {
+        return left.organizationId().equals(right.organizationId()) && left.sourceId().equals(right.sourceId())
+                && left.dataset() == right.dataset() && java.util.Objects.equals(left.storeId(), right.storeId());
+    }
+
+    private static byte[] semanticFingerprint(UUID organization, ImportRun run, ImportProcessingService.ActivationPlan plan) {
+        MessageDigest digest = newDigest();
+        for (String value : List.of("data-import-semantic-v1", organization.toString(), run.sourceId().toString(),
+                run.dataset().name(), run.storeId() == null ? "organization" : run.storeId().toString(),
+                Integer.toString(plan.manifest().schemaVersion()), hex(plan.manifest().normalizedFingerprint()),
+                plan.countManifest() == null ? "NOT_OPENING" : hex(plan.countManifest().scopeDigest()),
+                semanticObservationReferences(run, plan))) {
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            digest.update(java.nio.ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+            digest.update(bytes);
+        }
+        return digest.digest();
+    }
+
+    private static String semanticObservationReferences(ImportRun run, ImportProcessingService.ActivationPlan plan) {
+        if (run.dataset() != ImportDataset.DAILY_SALES && run.dataset() != ImportDataset.AVAILABILITY) {
+            return "NO_HISTORICAL_REFERENCES";
+        }
+        var references = new java.util.ArrayList<String>(plan.rows().size());
+        for (var row : plan.rows()) {
+            references.add(lengthFramed(List.of(hex(row.canonicalSha256()),
+                    resolvedText(row, "storeId"), resolvedText(row, "productId"), resolvedText(row, "storeTimezone"))));
+        }
+        references.sort(String::compareTo);
+        MessageDigest digest = newDigest();
+        for (String reference : references) {
+            byte[] bytes = reference.getBytes(StandardCharsets.UTF_8);
+            digest.update(java.nio.ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+            digest.update(bytes);
+        }
+        return hex(digest.digest());
+    }
+
+    private static String lengthFramed(List<String> values) {
+        var framed = new StringBuilder();
+        for (String value : values) framed.append(value.length()).append(':').append(value);
+        return framed.toString();
+    }
+
+    private static MessageDigest newDigest() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException("SHA-256 is unavailable", impossible); }
+    }
+
+    private record ActivationIntent(UUID manifestId, byte[] previewDigest, long expectedRunVersion,
+            UUID countManifestId, UUID approvalId) {
+        private ActivationIntent { previewDigest = previewDigest.clone(); }
+        @Override public byte[] previewDigest() { return previewDigest.clone(); }
+    }
+
+    public record ActivateImportRequest(@NotNull UUID manifestId,
+            @NotBlank @Pattern(regexp = "[0-9a-fA-F]{64}") String expectedPreviewSha256,
+            @NotNull @Min(0) Long expectedRunVersion, UUID countManifestId, UUID approvalId) { }
+
     private AppliedEntity applyObservation(UUID organization, ImportRun run,
             ImportProcessingService.ActivationRow row, com.stockrescue.dataimports.persistence.ImportProcessingRepository.PreviewManifest manifest) {
         var values = row.values();
@@ -340,7 +518,10 @@ public class ImportActivationService {
                 var data = ProductData.parse(values.get("sku"), values.get("name"), values.get("gtin"),
                         values.get("base_unit"), ProductCategory.valueOf(values.get("category")),
                         TemperatureClass.valueOf(values.get("storage_category")));
-                var result = products.createForImport(actor, organization, requestId(run, row, "PRODUCT_CREATE"), data);
+                UUID plannedProductId="REUSE".equals(row.planAction())?resolvedId(row,"productId"):null;
+                Long plannedProductVersion="REUSE".equals(row.planAction())?resolvedLong(row,"productVersion"):null;
+                var result = products.createForImport(actor, organization, requestId(run, row, "PRODUCT_CREATE"), data,
+                        row.planAction(),plannedProductId,plannedProductVersion);
                 yield new AppliedEntity("PRODUCT", result.view().product().id(), result.created());
             }
             case LOTS -> {
@@ -370,6 +551,7 @@ public class ImportActivationService {
         var outcome = new LinkedHashMap<>(json.readValue(saved.outcomeJson(), new TypeReference<Map<String, Object>>() { }));
         outcome.put("auditEntryId", saved.auditEntryId());
         return new ActivationResult(run.id(), run.dataset(), run.status(), hex(saved.previewDigest()),
+                saved.manifestId(), saved.expectedRunVersion(), saved.countManifestId(), saved.approvalId(),
                 outcome, saved.activatedAt(), replay);
     }
 
@@ -392,13 +574,28 @@ public class ImportActivationService {
         return (String) value;
     }
 
-    private static String externalId(ImportDataset dataset, Map<String, String> row) {
+    static String externalId(ImportDataset dataset, Map<String, String> row) {
         return switch (dataset) {
             case STORES -> row.get("external_store_id");
             case PRODUCTS -> row.get("sku");
-            case LOTS -> "lot:" + row.get("sku") + ":" + row.get("manufacturer_lot");
+            case LOTS -> "lot:v2:" + lotIdentityHash(row);
             default -> throw new ImportFailure(ImportFailure.Kind.CONFLICT);
         };
+    }
+
+    private static String lotIdentityHash(Map<String,String> row) {
+        var framed=new StringBuilder();
+        for (String field:List.of("sku","manufacturer_lot","manufacturer_identity_key")) {
+            String value=row.get(field);
+            if (value==null) framed.append("-1:");
+            else framed.append(value.length()).append(':').append(value);
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(framed.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable",impossible);
+        }
     }
 
     private static UUID requestId(ImportRun run, ImportProcessingService.ActivationRow row, String action) {
@@ -412,11 +609,14 @@ public class ImportActivationService {
 
     private static String hex(byte[] value) { return java.util.HexFormat.of().formatHex(value); }
     private static void conflict() { throw new ImportFailure(ImportFailure.Kind.CONFLICT); }
+    private static void stalePreview() { throw new ImportFailure(ImportFailure.Kind.STALE_PREVIEW); }
+    private static void invalid() { throw new ImportFailure(ImportFailure.Kind.INVALID_INPUT); }
 
     private record AppliedEntity(String entityType, UUID entityId, boolean created,
             ImportActivationRepository.IdentityClaim identityClaim) {
         AppliedEntity(String entityType, UUID entityId, boolean created) { this(entityType, entityId, created, null); }
     }
     public record ActivationResult(UUID runId, ImportDataset dataset, ImportRunStatus status, String previewSha256,
+            UUID manifestId, long expectedRunVersion, UUID countManifestId, UUID approvalId,
             Map<String, Object> outcome, java.time.Instant activatedAt, boolean idempotentReplay) { }
 }

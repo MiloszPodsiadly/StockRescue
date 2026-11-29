@@ -16,6 +16,7 @@ import com.stockrescue.access.application.EffectivePermissions.StoreAction;
 import com.stockrescue.access.application.OrganizationUnavailableException;
 import com.stockrescue.platform.audit.AuditWriter;
 import com.stockrescue.saleshistory.domain.ObservationKind;
+import com.stockrescue.saleshistory.domain.HistoricalBusinessDatePolicy;
 import com.stockrescue.saleshistory.domain.SalesHistoryFailure;
 import com.stockrescue.saleshistory.domain.SalesHistoryObservation;
 import com.stockrescue.saleshistory.domain.SalesHistoryObservation.Quality;
@@ -66,7 +67,10 @@ public class SalesHistoryService {
         var references = history.lockActiveReferences(organization, store, product);
         if (references == null || !references.storeActive() || !references.productActive()
                 || references.storeVersion() != storeVersion || references.productVersion() != productVersion
-                || !references.timezone().equals(timezone)) conflict();
+                || !references.timezone().equals(timezone)) staleReference();
+        if (!HistoricalBusinessDatePolicy.isClosed(businessDate, references.timezone(), clock.instant())) {
+            throw new SalesHistoryFailure(SalesHistoryFailure.Kind.DATE_NOT_CLOSED);
+        }
         var existing = history.byBusinessIdentity(organization, kind, store, product, businessDate, false);
         if (existing.isPresent()) {
             var current = existing.orElseThrow();
@@ -74,7 +78,9 @@ public class SalesHistoryService {
                     || !current.storeTimezone().equals(timezone)
                     || !sameMeasure(kind, current, soldQuantity, inStockFlag)
                     || !current.sourceReference().equals(sourceReference)
-                    || current.quality() != Quality.SOURCE_REPORTED) conflict();
+                    || current.quality() != Quality.SOURCE_REPORTED) {
+                throw new SalesHistoryFailure(SalesHistoryFailure.Kind.SOURCE_IDENTITY_CONFLICT);
+            }
             return new ImportedResult(current.id(), false);
         }
         UUID observationId = UUID.randomUUID();
@@ -162,6 +168,7 @@ public class SalesHistoryService {
 
     private static void invalid() { throw new SalesHistoryFailure(SalesHistoryFailure.Kind.INVALID_INPUT); }
     private static void conflict() { throw new SalesHistoryFailure(SalesHistoryFailure.Kind.CONFLICT); }
+    private static void staleReference() { throw new SalesHistoryFailure(SalesHistoryFailure.Kind.STALE_REFERENCE); }
 
     public record ImportedResult(UUID observationId, boolean created) { }
     public record CorrectionResult(SalesHistoryObservation observation, boolean idempotentReplay) { }

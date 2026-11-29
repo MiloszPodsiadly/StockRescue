@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.stockrescue.access.application.AccessPolicy;
+import com.stockrescue.access.application.EffectivePermissions.OrganizationAction;
 import com.stockrescue.access.application.EffectivePermissions.StoreAction;
 import com.stockrescue.access.application.OrganizationAccess;
 import com.stockrescue.access.application.OrganizationUnavailableException;
@@ -26,14 +27,17 @@ public class ImportCutoverService {
     private final ImportRunRepository runs;
     private final ImportProcessingRepository processingRepository;
     private final ImportProcessingService processing;
+    private final ImportRunActionPolicy actions;
     private final AuditWriter audit;
 
     public ImportCutoverService(AccessPolicy access, ImportRunRepository runs,
-            ImportProcessingRepository processingRepository, ImportProcessingService processing, AuditWriter audit) {
+            ImportProcessingRepository processingRepository, ImportProcessingService processing,
+            ImportRunActionPolicy actions, AuditWriter audit) {
         this.access = access;
         this.runs = runs;
         this.processingRepository = processingRepository;
         this.processing = processing;
+        this.actions = actions;
         this.audit = audit;
     }
 
@@ -46,24 +50,42 @@ public class ImportCutoverService {
         if (supplied.length != 32) invalid();
 
         ImportRun run = runs.findForUpdate(organization, runId).orElseThrow(OrganizationUnavailableException::new);
-        if (run.dataset() != ImportDataset.OPENING_STOCK || run.storeId() == null
-                || run.previewDigest() == null || !MessageDigest.isEqual(run.previewDigest(), supplied)) conflict();
-        OrganizationAccess member = access.requireStore(actor, organization, run.storeId(),
-                StoreAction.APPROVE_CUTOVER, true);
+        OrganizationAccess member = run.storeId() == null
+                ? access.requireOrganizationAction(actor, organization, OrganizationAction.MANAGE_DATA_IMPORTS, true)
+                : access.requireStore(actor, organization, run.storeId(), StoreAction.APPROVE_CUTOVER, true);
+        if (run.dataset() != ImportDataset.OPENING_STOCK || run.storeId() == null) invalidTransition();
+        if (run.status() == ImportRunStatus.COMMITTED || run.status() == ImportRunStatus.RECONCILED) {
+            throw new ImportFailure(ImportFailure.Kind.CUTOVER_ALREADY_ACTIVATED);
+        }
+        if (run.previewDigest() == null || !MessageDigest.isEqual(run.previewDigest(), supplied)) stalePreview();
 
         var existing = processingRepository.cutoverApproval(organization, runId, supplied);
         if (existing.isPresent()) {
-            if (run.status() != ImportRunStatus.READY_TO_COMMIT) conflict();
+            if (run.status() != ImportRunStatus.READY_TO_COMMIT) invalidTransition();
             var approval = existing.orElseThrow();
             return new CutoverApprovalView(runId, approval.id(), HexFormat.of().formatHex(approval.previewDigest()),
-                    HexFormat.of().formatHex(approval.scopeDigest()), run.status(), approval.approvedAt(), true);
+                    HexFormat.of().formatHex(approval.scopeDigest()), run.status(), approval.approvedAt(), true,
+                    approval.manifestId());
         }
-        if (run.status() != ImportRunStatus.PREVIEWED) conflict();
+        if (run.status() != ImportRunStatus.PREVIEWED) invalidTransition();
 
-        var current = processing.revalidateOpeningPreview(actor, organization, run);
-        if (!MessageDigest.isEqual(current.preview().previewDigest(), supplied)
-                || current.countManifest().countedByUserId().equals(actor)
-                || current.confirmation().confirmedByUserId().equals(actor)) conflict();
+        ImportProcessingService.OpeningPreviewCheck current;
+        try {
+            current = processing.revalidateOpeningPreview(actor, organization, run);
+        } catch (ImportFailure changed) {
+            if (changed.kind() == ImportFailure.Kind.CONFLICT || changed.kind() == ImportFailure.Kind.STALE_PREVIEW) {
+                throw new ImportFailure(ImportFailure.Kind.CUTOVER_SAFETY_EVIDENCE_CHANGED);
+            }
+            throw changed;
+        }
+        if (!MessageDigest.isEqual(current.preview().previewDigest(), supplied)) {
+            throw new ImportFailure(ImportFailure.Kind.CUTOVER_SAFETY_EVIDENCE_CHANGED);
+        }
+        if (current.countManifest().countedByUserId().equals(actor)
+                || current.confirmation().confirmedByUserId().equals(actor)) {
+            throw new ImportFailure(ImportFailure.Kind.CUTOVER_INDEPENDENT_APPROVER_REQUIRED);
+        }
+        actions.require(actor, organization, runId, ImportRunActionPolicy.Action.APPROVE_CUTOVER);
 
         UUID approvalId = UUID.randomUUID();
         var manifest = current.countManifest();
@@ -80,13 +102,14 @@ public class ImportCutoverService {
                 .orElseThrow(OrganizationUnavailableException::new);
         return new CutoverApprovalView(runId, saved.id(), HexFormat.of().formatHex(saved.previewDigest()),
                 HexFormat.of().formatHex(saved.scopeDigest()), ImportRunStatus.READY_TO_COMMIT,
-                saved.approvedAt(), false);
+                saved.approvedAt(), false, saved.manifestId());
     }
 
     private static void invalid() { throw new ImportFailure(ImportFailure.Kind.INVALID_INPUT); }
-    private static void conflict() { throw new ImportFailure(ImportFailure.Kind.CONFLICT); }
+    private static void invalidTransition() { throw new ImportFailure(ImportFailure.Kind.INVALID_TRANSITION); }
+    private static void stalePreview() { throw new ImportFailure(ImportFailure.Kind.STALE_PREVIEW); }
 
     public record CutoverApprovalRequest(String previewSha256, boolean confirmed) { }
     public record CutoverApprovalView(UUID runId, UUID approvalId, String previewSha256, String scopeSha256,
-            ImportRunStatus status, java.time.Instant approvedAt, boolean idempotentReplay) { }
+            ImportRunStatus status, java.time.Instant approvedAt, boolean idempotentReplay, UUID countManifestId) { }
 }
