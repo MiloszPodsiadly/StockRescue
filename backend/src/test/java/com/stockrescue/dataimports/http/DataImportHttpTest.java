@@ -280,12 +280,20 @@ class DataImportHttpTest extends InfrastructureTestBase {
         assertThat(tree(template).path("maximumDatasetRecordCount").asInt()).isEqualTo(500);
         assertThat(tree(template).path("maximumColumnCount").asInt()).isEqualTo(100);
         assertThat(tree(template).path("fields").get(0).path("kind").asString()).isEqualTo("SKU");
+        for (var field : tree(template).path("fields"))
+            assertThat(field.path("maximumLength").asInt()).as(field.path("key").asString()).isPositive();
+        assertThat(templateField(tree(template), "sku").path("maximumLength").asInt()).isEqualTo(64);
         var openingTemplate = browser.get("/api/v1/organizations/" + organization + "/data-imports/templates/OPENING_STOCK");
         assertThat(tree(openingTemplate).path("fields").get(3).path("key").asString()).isEqualTo("manufacturer_identity_key");
         assertThat(tree(openingTemplate).path("fields").get(3).path("required").asBoolean()).isFalse();
         assertThat(tree(openingTemplate).path("fields").get(5).path("kind").asString()).isEqualTo("QUANTITY_EA");
         assertThat(tree(openingTemplate).path("fields").get(6).path("kind").asString()).isEqualTo("DATE");
+        assertThat(templateField(tree(openingTemplate), "source_reference").path("maximumLength").asInt()).isEqualTo(200);
         assertThat(tree(openingTemplate).path("maximumDatasetRecordCount").asInt()).isEqualTo(2_000);
+        var salesTemplate = browser.get("/api/v1/organizations/" + organization + "/data-imports/templates/DAILY_SALES");
+        assertThat(templateField(tree(salesTemplate), "source_reference").path("maximumLength").asInt()).isEqualTo(256);
+        var availabilityTemplate = browser.get("/api/v1/organizations/" + organization + "/data-imports/templates/AVAILABILITY");
+        assertThat(templateField(tree(availabilityTemplate), "source_reference").path("maximumLength").asInt()).isEqualTo(256);
 
         var columns = java.util.Arrays.stream(PRODUCT_HEADERS.split(","))
                 .map(header -> Map.of("sourceColumn", header, "targetField", header, "ignored", false)).toList();
@@ -1281,9 +1289,10 @@ class DataImportHttpTest extends InfrastructureTestBase {
                 .param("org", organization).param("store", cutoverStore).query(Long.class).single()).isZero();
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.inventory_command_receipt WHERE org_id=:org AND store_id=:store AND operation='OPENING_BALANCE'")
                 .param("org", organization).param("store", cutoverStore).query(Long.class).single()).isEqualTo(1);
+        UUID openingMovementId=UUID.fromString(activated.path("outcome").path("movementId").asString());
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.inventory_outbox_event WHERE org_id=:org AND store_id=:store AND movement_id=:movement")
                 .param("org", organization).param("store", cutoverStore)
-                .param("movement", UUID.fromString(activated.path("outcome").path("movementId").asString()))
+                .param("movement", openingMovementId)
                 .query(Long.class).single()).isEqualTo(2);
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_outbox_event WHERE org_id=:org AND run_id=:run AND event_type='ImportActivated'")
                 .param("org", organization).param("run", opening.runId()).query(Long.class).single()).isEqualTo(1);
@@ -1510,6 +1519,14 @@ class DataImportHttpTest extends InfrastructureTestBase {
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_outbox_event WHERE org_id=:org "
                 + "AND run_id=:run AND event_type='ImportActivated'")
                 .param("org", organization).param("run", secondOpening.runId()).query(Long.class).single()).isZero();
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(100)).untilAsserted(()->{
+            outboxRelay.dispatchOnce();
+            assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.inventory_inbox i "
+                    +"JOIN stockrescue.inventory_outbox_event e ON e.id=i.event_id "
+                    +"WHERE e.org_id=:org AND e.store_id=:store AND e.movement_id=:movement")
+                    .param("org",organization).param("store",cutoverStore).param("movement",openingMovementId)
+                    .query(Long.class).single()).isEqualTo(2);
+        });
     }
 
     @Test
@@ -2543,6 +2560,13 @@ class DataImportHttpTest extends InfrastructureTestBase {
     private String sourcesPath(UUID org) { return "/api/v1/organizations/" + org + "/data-imports/sources"; }
     private String runPath(UUID org, UUID run) { return "/api/v1/organizations/" + org + "/data-imports/runs/" + run; }
     private JsonNode tree(HttpResponse<String> response) throws Exception { return json.readTree(response.body()); }
+
+    private JsonNode templateField(JsonNode template, String key) {
+        for (var field : template.path("fields")) {
+            if (field.path("key").asString().equals(key)) return field;
+        }
+        throw new AssertionError("Import template field is missing: " + key);
+    }
     private static java.util.List<String> runIds(JsonNode page) {
         var ids = new java.util.ArrayList<String>();
         page.path("items").forEach(item -> ids.add(item.path("runId").asString()));

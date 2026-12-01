@@ -6,26 +6,36 @@ import java.time.Instant;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.stockrescue.dataimports.domain.ImportDataset;
 import com.stockrescue.dataimports.domain.ImportRun;
 import com.stockrescue.dataimports.domain.ImportRunConflict;
 import com.stockrescue.dataimports.application.ImportRetentionService;
+import com.stockrescue.dataimports.persistence.ImportRetentionRepository.PreviewPayloadCandidate;
+import com.stockrescue.dataimports.persistence.ImportRetentionRepository.PreviewPayloadKey;
+import com.stockrescue.platform.audit.AuditWriter;
 import com.stockrescue.support.InfrastructureTestBase;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest
 class ImportRunPersistenceTest extends InfrastructureTestBase {
@@ -33,8 +43,9 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
 
     @Autowired private JdbcClient jdbc;
     @Autowired private ImportRunRepository runs;
-    @Autowired private ImportRetentionRepository retention;
+    @MockitoSpyBean private ImportRetentionRepository retention;
     @Autowired private ImportRetentionService retentionService;
+    @Autowired private AuditWriter audit;
     @Autowired private PlatformTransactionManager transactions;
 
     @Test
@@ -222,7 +233,7 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
     }
 
     @Test
-    void boundedRetentionDrainsOneHundredThousandStagingRowsAndReleasesQuota() {
+    void boundedRetentionDrainsOneHundredThousandStagingRowsAndReleasesQuota() throws Exception {
         var fixture = new Fixture();
         var run = ImportRun.uploaded(fixture.org, UUID.randomUUID(), fixture.source, null, ImportDataset.PRODUCTS);
         runs.create(run, fixture.actor, fixture.membership, fixture.audit("data-import-run", run.id(), "IMPORT_RUN_CREATED"));
@@ -237,12 +248,13 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
                 FROM generate_series(1,100000) AS n
                 """).param("org", fixture.org).param("run", run.id()).param("file", file).param("hash", HASH).update();
         runs.transition(scanned.abort(), scanned.version());
+        ageRun(fixture.org, run.id(), Instant.now().minus(Duration.ofDays(366)));
 
-        Instant simulatedRetentionDate = Instant.now().plus(Duration.ofDays(366));
+        Instant retentionNow = Instant.now();
         long startedAt = System.nanoTime();
         int cycles = 0;
         while (stagedRawValueCount(fixture.org, run.id()) > 0 && cycles < 6) {
-            retentionService.runCycle(simulatedRetentionDate);
+            retentionService.runCycle(retentionNow);
             cycles++;
         }
         long drainSeconds = Duration.ofNanos(System.nanoTime() - startedAt).toSeconds();
@@ -357,6 +369,7 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
         long purgeReceipts = jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
                 + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
                 .param("org", fixture.org).query(Long.class).single();
+        assertThat(purgeReceipts).isEqualTo(1);
         retentionService.runCycle(eligibleAt.plusSeconds(1));
         assertThat(storageUsage(fixture.org, "preview_bytes")).isZero();
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
@@ -405,6 +418,146 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
                 + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
                 .param("org", fixture.org).query(Long.class).single()).isZero();
+
+        retentionService.runCycle(eligibleAt);
+        assertThat(previewPayloadRetained(fixture.org, ready.run().id())).isFalse();
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single()).isEqualTo(1);
+        retentionService.runCycle(eligibleAt.plusSeconds(1));
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void previewPayloadPurgeRollsBackWhenUpdatedKeysDifferFromLockedKeys() throws Exception {
+        var fixture = new Fixture();
+        var ready = prepareReadyRun(fixture);
+        runs.transition(ready.run().abort(), ready.run().version());
+        Instant agedAt = Instant.now().minus(Duration.ofDays(366));
+        ageRun(fixture.org, ready.run().id(), agedAt);
+        long payloadBytes = storageUsage(fixture.org, "preview_bytes");
+        Instant eligibleAt = agedAt.plus(Duration.ofDays(365));
+
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            return List.of();
+        }).when(retention).purgeExpiredPreviewPayload(anyList(), any(Instant.class));
+
+        assertThatThrownBy(() -> retentionService.runCycle(eligibleAt))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Locked preview retention keys or payload accounting changed");
+        assertThat(previewPayloadRetained(fixture.org, ready.run().id())).isTrue();
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(payloadBytes);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void emptyAndOversizedPreviewRetentionBatchesDoNotIssueUnboundedUpdatesOrAudit() {
+        var fixture = new Fixture();
+        long before = storageUsage(fixture.org, "preview_bytes");
+        retentionService.runCycle(Instant.parse("1800-01-01T00:00:00Z"));
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(before);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single()).isZero();
+
+        var candidate = new PreviewPayloadCandidate(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1, 2);
+        var oversized = Collections.nCopies(5_001, candidate);
+        assertThatThrownBy(() -> retention.purgeExpiredPreviewPayload(oversized, Instant.now()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Preview retention candidate batch exceeds its bound");
+    }
+
+    @Test
+    void previewRetentionPurgesTheExactLockedBatchWhenSkippedOlderRunBecomesAvailable() throws Exception {
+        var fixture = new Fixture();
+        var older = prepareReadyRun(fixture);
+        runs.transition(older.run().abort(), older.run().version());
+        var selected = prepareReadyRun(fixture);
+        runs.transition(selected.run().abort(), selected.run().version());
+        var otherTenant = new Fixture();
+        var unselected = prepareReadyRun(otherTenant);
+        runs.transition(unselected.run().abort(), unselected.run().version());
+        UUID selectedPreview = selectedPreviewId(fixture.org, selected.run().id());
+
+        Instant oldest = Instant.parse("2000-01-01T00:00:00Z");
+        ageRun(fixture.org, older.run().id(), oldest);
+        ageRun(fixture.org, selected.run().id(), oldest.plusSeconds(1));
+        ageRun(otherTenant.org, unselected.run().id(), oldest.plusSeconds(2));
+        Instant eligibleAt = Instant.parse("2001-01-10T00:00:00Z");
+        Instant terminalBefore = eligibleAt.minus(Duration.ofDays(365));
+        long tenantUsageBefore = storageUsage(fixture.org, "preview_bytes");
+        long otherTenantUsageBefore = storageUsage(otherTenant.org, "preview_bytes");
+        var olderLocked = new CountDownLatch(1);
+        var releaseOlder = new CountDownLatch(1);
+        var selectedBatchReady = new CountDownLatch(1);
+        var continuePurge = new CountDownLatch(1);
+        var selectedCandidates = new AtomicReference<List<PreviewPayloadCandidate>>();
+        var transaction = new TransactionTemplate(transactions);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var holder = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbc.sql("SELECT id FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run FOR UPDATE")
+                        .param("org", fixture.org).param("run", older.run().id()).query(UUID.class).single();
+                olderLocked.countDown();
+                awaitLatch(releaseOlder, "older preview row lock release");
+            }));
+            assertThat(olderLocked.await(10, TimeUnit.SECONDS)).isTrue();
+
+            var purge = executor.submit(() -> transaction.execute(status -> {
+                var candidates = retention.lockExpiredPreviewPayload(terminalBefore, 1);
+                selectedCandidates.set(List.copyOf(candidates));
+                selectedBatchReady.countDown();
+                awaitLatch(continuePurge, "preview retention purge release");
+                long payloadBytes = candidates.stream().mapToLong(PreviewPayloadCandidate::payloadBytes).sum();
+                audit.systemSecurityChangeWithId(fixture.org, "data-import-preview-retention", fixture.org,
+                        "IMPORT_PREVIEW_PAYLOAD_PURGED",
+                        java.util.Map.of("rows", candidates.size(), "payloadBytes", payloadBytes),
+                        "Aged terminal preview resolution payload was compacted; immutable proof was retained");
+                var purged = retention.purgeExpiredPreviewPayload(candidates, terminalBefore);
+                return new PreviewPurgeAttempt(candidates, purged);
+            }));
+
+            assertThat(selectedBatchReady.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(selectedCandidates.get()).extracting(PreviewPayloadCandidate::key)
+                    .containsExactly(new PreviewPayloadKey(fixture.org, selected.run().id(),
+                            selectedPreview, 1));
+
+            releaseOlder.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            continuePurge.countDown();
+            var result = purge.get(30, TimeUnit.SECONDS);
+            assertThat(result.purged()).isEqualTo(result.selected());
+            assertThat(result.purged()).extracting(PreviewPayloadCandidate::runId)
+                    .containsExactly(selected.run().id());
+        } finally {
+            releaseOlder.countDown();
+            continuePurge.countDown();
+        }
+
+        long selectedBytes = selectedCandidates.get().get(0).payloadBytes();
+        assertThat(previewPayloadRetained(fixture.org, selected.run().id())).isFalse();
+        assertThat(previewPayloadRetained(fixture.org, older.run().id())).isTrue();
+        assertThat(previewPayloadRetained(otherTenant.org, unselected.run().id())).isTrue();
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(tenantUsageBefore - selectedBytes);
+        assertThat(storageUsage(otherTenant.org, "preview_bytes")).isEqualTo(otherTenantUsageBefore);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED' "
+                + "AND changes->>'rows'='1' AND changes->>'payloadBytes'=:bytes")
+                .param("org", fixture.org).param("bytes", Long.toString(selectedBytes)).query(Long.class).single())
+                .isEqualTo(1);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", otherTenant.org).query(Long.class).single()).isZero();
+
+        retentionService.runCycle(eligibleAt);
+        assertThat(previewPayloadRetained(fixture.org, older.run().id())).isFalse();
+        assertThat(previewPayloadRetained(otherTenant.org, unselected.run().id())).isFalse();
     }
 
     @Test
@@ -424,11 +577,12 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
             });
             var compaction = executor.submit(() -> {
                 if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("retention start timed out");
-                return retention.purgeExpiredPreviewPayload(cutoff, 5_000);
+                return retention.lockExpiredPreviewPayload(cutoff, 5_000).stream()
+                        .noneMatch(candidate -> candidate.runId().equals(ready.run().id()));
             });
             start.countDown();
             assertThat(activationStart.get(30, TimeUnit.SECONDS)).isTrue();
-            assertThat(compaction.get(30, TimeUnit.SECONDS)).isEmpty();
+            assertThat(compaction.get(30, TimeUnit.SECONDS)).isTrue();
         }
         assertThat(runStatus(fixture.org, ready.run().id())).isEqualTo("COMMITTING");
         assertThat(previewPayloadRetained(fixture.org, ready.run().id())).isTrue();
@@ -443,6 +597,11 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
     private String runStatus(UUID organization, UUID run) {
         return jdbc.sql("SELECT status FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run")
                 .param("org", organization).param("run", run).query(String.class).single();
+    }
+
+    private UUID selectedPreviewId(UUID organization, UUID run) {
+        return jdbc.sql("SELECT id FROM stockrescue.data_import_preview_manifest WHERE org_id=:org AND run_id=:run")
+                .param("org", organization).param("run", run).query(UUID.class).single();
     }
 
     private UUID insertExpiredFile(Fixture fixture, ImportRun run) {
@@ -585,6 +744,17 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
     }
 
     private record PreparedImport(ImportRun run, UUID file) { }
+    private record PreviewPurgeAttempt(List<PreviewPayloadCandidate> selected,
+            List<PreviewPayloadCandidate> purged) { }
+
+    private static void awaitLatch(CountDownLatch latch, String operation) {
+        try {
+            if (!latch.await(15, TimeUnit.SECONDS)) throw new IllegalStateException(operation + " timed out");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(operation + " was interrupted", interrupted);
+        }
+    }
 
     private static byte[] sha256(byte[] value) {
         try { return MessageDigest.getInstance("SHA-256").digest(value); }

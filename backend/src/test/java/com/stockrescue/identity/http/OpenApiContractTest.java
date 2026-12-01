@@ -86,6 +86,10 @@ class OpenApiContractTest extends InfrastructureTestBase {
         assertThat(schemas.path("CutoverApprovalView").path("properties").has("approvalId")).isTrue();
         assertThat(schemas.path("OpeningCountEvidence").path("properties").has("completePhysicalScope")).isTrue();
         assertThat(schemas.path("MappingRequest").path("properties").has("columns")).isTrue();
+        var importFieldMaximum = schemas.path("TemplateFieldView").path("properties").path("maximumLength");
+        assertThat(importFieldMaximum.path("type").asString()).isEqualTo("integer");
+        assertThat(importFieldMaximum.path("minimum").asInt()).isEqualTo(1);
+        assertThat(importFieldMaximum.path("description").asString()).contains("UTF-16 code units");
         assertThat(schemas.path("ValidationResult").path("properties").has("blockingCount")).isTrue();
         assertThat(schemas.path("PreviewView").path("properties").has("previewSha256")).isTrue();
         assertThat(schemas.path("ConfirmationView").path("properties").has("activationContractAvailable")).isFalse();

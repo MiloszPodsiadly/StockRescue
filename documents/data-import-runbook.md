@@ -4,6 +4,7 @@
 
 - Confirm the registered source belongs to the correct organization and store scope.
 - Use the current dataset template and UTF-8 CSV. Uploads are limited to 20 MiB, 100,000 records, 100 columns and 4,096 code points per field. Two uploads can be parsed concurrently. Ordinary datasets activate atomically up to 500 rows; an opening accepts up to 2,000 distinct positions as one complete store count.
+- The mapping screen shows each selected field's server-provided maximum length. For `source_reference`, the limit is 200 UTF-16 code units for opening stock and 256 for daily sales or availability, after trimming surrounding whitespace. This is separate from the CSV parser's 4,096-code-point field limit; longer mapped values are rejected and never truncated.
 - Daily sales and availability imports accept only closed dates before the store-local current date; current-day and future aggregates are rejected. `knownAt` remains server-assigned and records when the observation became known.
 - For lot and opening-stock imports, map the manufacturer identity key when a product has lots sharing a code. A code-only reference is rejected when it cannot identify one canonical lot.
 - Opening stock is for a configured onboarding store. Count the complete physical scope, include explicit zero quantities, record the source document and store-local cutover instant, and have a different authorized person review and approve the exact count.

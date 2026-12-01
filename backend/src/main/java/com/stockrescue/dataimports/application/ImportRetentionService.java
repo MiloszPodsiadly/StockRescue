@@ -3,7 +3,11 @@ package com.stockrescue.dataimports.application;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
 
 import com.stockrescue.dataimports.persistence.ImportRetentionRepository;
 import com.stockrescue.platform.audit.AuditWriter;
@@ -89,19 +93,42 @@ public class ImportRetentionService {
         int files = retention.purgeExpiredFiles(filesBefore, now, FILE_BATCH_SIZE);
         int stagingRows = retention.purgeExpiredStaging(stagingBefore, now, STAGING_BATCH_SIZE);
         var previewPayloadBatch = retention.lockExpiredPreviewPayload(stagingBefore, PREVIEW_PAYLOAD_BATCH_SIZE);
-        for (var candidate : previewPayloadBatch) {
-            audit.systemSecurityChangeWithId(candidate.organizationId(), "data-import-preview-retention",
-                    candidate.organizationId(), "IMPORT_PREVIEW_PAYLOAD_PURGED",
-                    Map.of("rows", candidate.rowCount(), "payloadBytes", candidate.payloadBytes()),
-                    "Aged terminal preview resolution payload was compacted; immutable proof was retained");
+        if (!previewPayloadBatch.isEmpty()) {
+            var expectedPayload = previewPayloadEvidence(previewPayloadBatch);
+            Map<UUID, PreviewPayloadUsage> usageByOrganization = new TreeMap<>();
+            for (var candidate : previewPayloadBatch) {
+                usageByOrganization.merge(candidate.organizationId(),
+                        new PreviewPayloadUsage(1, candidate.payloadBytes()), PreviewPayloadUsage::plus);
+            }
+            usageByOrganization.forEach((organization, usage) -> audit.systemSecurityChangeWithId(organization,
+                    "data-import-preview-retention", organization, "IMPORT_PREVIEW_PAYLOAD_PURGED",
+                    Map.of("rows", usage.rowCount(), "payloadBytes", usage.payloadBytes()),
+                    "Aged terminal preview resolution payload was compacted; immutable proof was retained"));
+            var purgedPreviewPayload = retention.purgeExpiredPreviewPayload(previewPayloadBatch, stagingBefore);
+            if (!expectedPayload.equals(previewPayloadEvidence(purgedPreviewPayload))) {
+                throw new IllegalStateException("Locked preview retention keys or payload accounting changed before purge");
+            }
         }
-        var purgedPreviewPayload = retention.purgeExpiredPreviewPayload(stagingBefore, PREVIEW_PAYLOAD_BATCH_SIZE);
-        if (!purgedPreviewPayload.equals(previewPayloadBatch)) {
-            throw new IllegalStateException("Locked preview retention candidates changed before purge");
+        return new ImportRetentionRepository.BatchResult(inactiveRuns.size(), files, stagingRows,
+                previewPayloadBatch.size());
+    }
+
+    private static Map<ImportRetentionRepository.PreviewPayloadKey, Long> previewPayloadEvidence(
+            List<ImportRetentionRepository.PreviewPayloadCandidate> candidates) {
+        var evidence = new HashMap<ImportRetentionRepository.PreviewPayloadKey, Long>();
+        for (var candidate : candidates) {
+            if (evidence.putIfAbsent(candidate.key(), candidate.payloadBytes()) != null) {
+                throw new IllegalStateException("Preview retention candidates contain duplicate keys");
+            }
         }
-        int previewRows = purgedPreviewPayload.stream().mapToInt(ImportRetentionRepository.PurgedPreviewPayload::rowCount)
-                .sum();
-        return new ImportRetentionRepository.BatchResult(inactiveRuns.size(), files, stagingRows, previewRows);
+        return evidence;
+    }
+
+    private record PreviewPayloadUsage(int rowCount, long payloadBytes) {
+        private PreviewPayloadUsage plus(PreviewPayloadUsage other) {
+            return new PreviewPayloadUsage(Math.addExact(rowCount, other.rowCount()),
+                    Math.addExact(payloadBytes, other.payloadBytes()));
+        }
     }
 
     private static Duration clampCycleTime(Duration configured) {

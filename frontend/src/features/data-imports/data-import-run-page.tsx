@@ -105,12 +105,7 @@ function DataImportRunWorkspace({ organizationId, runId }: { organizationId: str
     const base = mappingDraft?.key === mappingDraftKey ? mappingDraft : initialMappingDraft()
     setMappingDraft({ ...base, ...update, key: mappingDraftKey })
   }
-  const validationIsCurrent = status === 'VALIDATED' || status === 'VALIDATED_WITH_WARNINGS'
-    || status === 'PREVIEWED' || status === 'READY_TO_COMMIT'
-    || status === 'COMMITTING' || status === 'COMMITTED' || status === 'RECONCILED' || status === 'DUPLICATE'
-    || status === 'FAILED_TERMINAL' && Boolean(run.data?.previewSha256)
-    || status === 'ABORTED' && Boolean(run.data?.previewSha256)
-    || status === 'FAILED_RECOVERABLE' && ['VALIDATED', 'VALIDATED_WITH_WARNINGS', 'PREVIEWED', 'READY_TO_COMMIT'].includes(run.data?.retryStatus ?? '')
+  const canReadIssues = validationRevision > 0 && allows('READ_ISSUES')
   const issueQuery: DataImportIssueQuery = {
     validationRevision, limit: 50,
     ...(issueAfter ? { afterIssueId: issueAfter } : {}),
@@ -119,7 +114,7 @@ function DataImportRunWorkspace({ organizationId, runId }: { organizationId: str
   const issues = useQuery({
     queryKey: [...tenantKey, 'data-import-issues', runId, issueQuery],
     queryFn: ({ signal }) => listImportIssues(organizationId, runId, issueQuery, signal),
-    enabled: validationRevision > 0 && validationIsCurrent && allows('READ_ISSUES'),
+    enabled: canReadIssues,
   })
   const canReadPreview = (status === 'PREVIEWED' || status === 'READY_TO_COMMIT')
     && mappingRevision > 0 && validationRevision > 0 && allows('READ_PREVIEW')
@@ -372,6 +367,7 @@ function DataImportRunWorkspace({ organizationId, runId }: { organizationId: str
             <div className="space-y-3">{columns.map((column, index) => {
               const usedTargets = new Set(columns.filter((_, other) => other !== index && !columns[other].ignored).map(item => item.targetField))
               const sample = currentRun.rows?.[0]?.values?.[column.sourceColumn]
+              const mappedField = canonicalFields.find(field => field.key === column.targetField)
               return <div key={column.sourceColumn} className="grid gap-3 rounded-xl border border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
                 <div className="min-w-0"><p className="break-all font-mono text-sm font-semibold">{column.sourceColumn}</p><p className="mt-2 break-words text-sm text-muted-foreground">Sample: {sample === undefined || sample === '' ? 'Empty' : sample}</p></div>
                 <label className="text-sm font-medium">Canonical target<select value={column.ignored ? '__ignore' : column.targetField} disabled={!canEditMapping} onChange={event => {
@@ -379,6 +375,8 @@ function DataImportRunWorkspace({ organizationId, runId }: { organizationId: str
                   updateMappingDraft({ columns: columns.map((item, itemIndex) => itemIndex === index
                     ? { ...item, ignored: value === '__ignore', targetField: value === '__ignore' ? '' : value } : item) })
                 }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-base"><option value="">Choose target…</option><option value="__ignore">Ignore this source column</option><optgroup label="Canonical fields">{canonicalFields.map(field => <option key={field.key} value={field.key} disabled={usedTargets.has(field.key)}>{field.key}{field.required ? ' · required' : ' · optional'}{field.kind ? ` — ${formatImportKind(field.kind)}` : ''}</option>)}</optgroup></select></label>
+                {typeof mappedField?.maximumLength === 'number'
+                  && <p className="sm:col-span-2 text-sm text-muted-foreground">Maximum length: {mappedField.maximumLength} UTF-16 code units after trimming. The server rejects longer values; it never truncates them.</p>}
                 {column.ignored && <p className="sm:col-span-2 text-sm" role="status">This source column will be deliberately ignored.</p>}
               </div>
             })}</div>
@@ -393,7 +391,7 @@ function DataImportRunWorkspace({ organizationId, runId }: { organizationId: str
 
     {mappingRevision > 0 && status === 'MAPPED' && <section aria-labelledby="validation-heading" className="space-y-4 rounded-2xl border border-border bg-card p-5 sm:p-6"><h3 id="validation-heading" className="text-xl font-semibold">Validate the saved mapping</h3><p className="text-sm text-muted-foreground">Validation reads the complete staged file in bounded server pages and does not write canonical business data.</p>{allows('VALIDATE') ? <Button onClick={() => { if (reviewContext && !run.isFetching) validate.mutate(reviewContext) }} disabled={validate.isPending || mapping.isPending || run.isFetching}>{validate.isPending ? 'Server validation in progress…' : 'Validate import'}</Button> : <p role="status" className="text-sm text-muted-foreground">This account can inspect the run but cannot validate it. Ask an authorized import operator to continue.</p>}{validate.isPending && <p role="status" className="text-sm text-muted-foreground">The server is processing the saved rows. This request can take up to the configured validation window.</p>}{validate.isError && <p role="alert" className="text-sm text-destructive">{errorMessage(validate.error)} Check the durable run status before retrying validation.</p>}</section>}
 
-    {validationIsCurrent && validationRevision > 0 && <section aria-labelledby="issues-heading" className="space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-6">
+    {canReadIssues && <section aria-labelledby="issues-heading" className="space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 id="issues-heading" className="text-xl font-semibold">Validation issues</h3><p className="mt-2 text-sm text-muted-foreground">Server totals: {currentRun.blockingCount ?? 0} blocking issues and {currentRun.warningCount ?? 0} warnings. Pages below use immutable validation revision {validationRevision}.</p></div>{issues.data && allows('DOWNLOAD_ISSUE_REPORT') && <Button type="button" variant="outline" disabled={report.isPending || run.isFetching} onClick={() => { if (reviewContext && !run.isFetching) report.mutate({ context: reviewContext, query: issueQuery }) }}>{report.isPending ? 'Preparing report…' : 'Download filtered CSV page'}</Button>}</div>
       <form className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" onSubmit={applyIssueFilters}>
         <label className="text-sm font-medium">Issue code<input value={issueCodeDraft} maxLength={80} pattern="[A-Z][A-Z0-9_]{0,79}" onChange={event => { setIssueCodeDraft(event.target.value.toUpperCase()) }} placeholder="CODE_NAME" className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2" /></label>

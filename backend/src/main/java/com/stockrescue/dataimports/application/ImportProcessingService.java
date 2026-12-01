@@ -109,7 +109,8 @@ public class ImportProcessingService {
         var headers = template.fields().stream().map(ImportTemplate.Field::key).toList();
         return new TemplateView(dataset, template.schemaVersion(), template.requiredFields(), template.optionalFields(),
                 headers, String.join(",", headers), template.fields().stream()
-                        .map(field -> new TemplateFieldView(field.key(), field.kind().name(), field.required())).toList(),
+                        .map(field -> new TemplateFieldView(field.key(), field.kind().name(), field.required(),
+                                field.maximumLength())).toList(),
                 maximumUploadBytes, CsvImportParser.MAX_RECORDS, capacity.maximumActivationRecords(dataset), CsvImportParser.MAX_COLUMNS,
                 CsvImportParser.MAX_FIELD_CODE_POINTS);
     }
@@ -885,7 +886,9 @@ public class ImportProcessingService {
             List<String> optionalFields, List<String> headers, String csvHeader, List<TemplateFieldView> fields,
             int maximumUploadBytes, int maximumRecordCount, int maximumDatasetRecordCount,
             int maximumColumnCount, int maximumFieldCodePoints) { }
-    public record TemplateFieldView(String key, String kind, boolean required) { }
+    public record TemplateFieldView(String key, String kind, boolean required,
+            @Schema(description = "Maximum accepted length of the trimmed mapped value, measured as Java String.length UTF-16 code units.", minimum = "1")
+            int maximumLength) { }
     public record ColumnMapping(String sourceColumn, String targetField, boolean ignored) { }
     public record MappingRequest(List<ColumnMapping> columns, ImportMapping.DateFormat dateFormat,
             ImportMapping.QuantityFormat quantityFormat) {

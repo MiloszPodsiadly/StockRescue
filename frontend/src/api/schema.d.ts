@@ -4150,6 +4150,11 @@ export interface components {
         TemplateFieldView: {
             key?: string;
             kind?: string;
+            /**
+             * Format: int32
+             * @description Maximum accepted length of the trimmed mapped value, measured as Java String.length UTF-16 code units.
+             */
+            maximumLength?: number;
             required?: boolean;
         };
         TemplateView: {

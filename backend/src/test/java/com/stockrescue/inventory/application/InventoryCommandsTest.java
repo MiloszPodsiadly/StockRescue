@@ -8,6 +8,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -100,6 +101,7 @@ import static org.mockito.Mockito.doCallRealMethod;
 @Import(InventoryCommandsTest.TimeConfiguration.class)
 class InventoryCommandsTest extends InfrastructureTestBase {
     private static final Instant NOW=Instant.parse("2026-11-12T10:00:00Z");
+    private static final Set<UUID> TEST_ORGANIZATIONS=ConcurrentHashMap.newKeySet();
     @Autowired private InventoryService service;
     @Autowired private InventoryCommandIntentService commandIntents;
     @Autowired private InventoryReconciliationService reconciliation;
@@ -135,21 +137,26 @@ class InventoryCommandsTest extends InfrastructureTestBase {
         clock.set(NOW); MDC.put("correlationId",UUID.randomUUID().toString());
         if(!messagingStartup.listenerRunning()) resumeInventoryConsumer();
         await().atMost(Duration.ofSeconds(15)).until(messagingStartup::listenerRunning);
-        // The shared Testcontainers database is append-only; deliver earlier fixtures before
-        // tests that make claims globally so unrelated pending events cannot starve them. A
-        // deliberately parked event is terminal until an audited redrive and must not block
-        // setup for the next test. Also wait until Kafka has durably projected every published
-        // event before a new fixture begins, so retries cannot satisfy later assertions.
-        await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100)).untilAsserted(()->{
-            relay.dispatchOnce();
-            assertThat(claimableUnpublishedEventCount()).isZero();
-            assertThat(unhandledPublishedEventCount())
-                    .as("Unresolved published events %s; consumer failures %s; health %s",
-                            unhandledPublishedEventDetails(),messagingMetrics.failedRecords(),
-                            inventoryMessagingHealth.health().getStatus())
-                    .isZero();
-        });
+        // The append-only Testcontainers database is shared with test classes that use
+        // different Kafka topics. Drain only this class's organizations so unrelated topics
+        // cannot leak records into this consumer group or block its setup.
+        var priorOrganizations=List.copyOf(TEST_ORGANIZATIONS);
+        if(!priorOrganizations.isEmpty()) {
+            // A deliberately parked event is terminal until an audited redrive and must not
+            // block setup. Every other published event for these organizations must reach inbox.
+            await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100)).untilAsserted(()->{
+                relay.dispatchOnce();
+                assertThat(claimableUnpublishedEventCount(priorOrganizations)).isZero();
+                assertThat(unhandledPublishedEventCount(priorOrganizations))
+                        .as("Unresolved published events %s; consumer failures %s; health %s",
+                                unhandledPublishedEventDetails(priorOrganizations),messagingMetrics.failedRecords(),
+                                inventoryMessagingHealth.health().getStatus())
+                        .isZero();
+            });
+        }
         f=new Fixture();
+        TEST_ORGANIZATIONS.add(f.org);
+        TEST_ORGANIZATIONS.add(f.otherOrg);
     }
     @AfterEach void clear() { MDC.remove("correlationId"); clock.set(NOW); }
 
@@ -2294,34 +2301,37 @@ class InventoryCommandsTest extends InfrastructureTestBase {
                 .param("event",eventId).param("generation",generation)
                 .query((row,index)->row.getTimestamp(1)==null?null:row.getTimestamp(1).toInstant()).optional().orElse(null);
     }
-    private long unhandledPublishedEventCount() {
+    private long unhandledPublishedEventCount(List<UUID> organizations) {
         return jdbc.sql("""
                 SELECT count(*) FROM stockrescue.inventory_outbox_delivery d
-                WHERE (d.published_at IS NOT NULL OR EXISTS (SELECT 1 FROM stockrescue.inventory_outbox_redrive_attempt a
+                WHERE d.org_id IN (:organizations)
+                    AND (d.published_at IS NOT NULL OR EXISTS (SELECT 1 FROM stockrescue.inventory_outbox_redrive_attempt a
                         WHERE a.event_id=d.event_id AND a.published_at IS NOT NULL))
                     AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_inbox i WHERE i.event_id=d.event_id)
                     AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_consumer_parked_event p WHERE p.event_id=d.event_id)
-                """).query(Long.class).single();
+                """).param("organizations",organizations).query(Long.class).single();
     }
-    private List<String> unhandledPublishedEventDetails() {
+    private List<String> unhandledPublishedEventDetails(List<UUID> organizations) {
         return jdbc.sql("""
                 SELECT e.id||' position='||e.position_id||' version='||e.aggregate_version
                     ||' published='||d.published_at||' parked='||coalesce(d.parked_at::text,'null')
                     ||' error='||coalesce(d.last_error_code,'null')
                 FROM stockrescue.inventory_outbox_delivery d
                 JOIN stockrescue.inventory_outbox_event e ON e.id=d.event_id
-                WHERE (d.published_at IS NOT NULL OR EXISTS (SELECT 1 FROM stockrescue.inventory_outbox_redrive_attempt a
+                WHERE d.org_id IN (:organizations)
+                    AND (d.published_at IS NOT NULL OR EXISTS (SELECT 1 FROM stockrescue.inventory_outbox_redrive_attempt a
                         WHERE a.event_id=d.event_id AND a.published_at IS NOT NULL))
                     AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_inbox i WHERE i.event_id=d.event_id)
                     AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_consumer_parked_event p WHERE p.event_id=d.event_id)
                 ORDER BY e.id LIMIT 10
-                """).query(String.class).list();
+                """).param("organizations",organizations).query(String.class).list();
     }
-    private long claimableUnpublishedEventCount() {
+    private long claimableUnpublishedEventCount(List<UUID> organizations) {
         return jdbc.sql("""
                 SELECT count(*) FROM stockrescue.inventory_outbox_delivery d
                 JOIN stockrescue.inventory_outbox_event e ON e.id=d.event_id
-                WHERE d.published_at IS NULL AND d.parked_at IS NULL AND d.next_attempt_at<=clock_timestamp()
+                WHERE d.org_id IN (:organizations)
+                    AND d.published_at IS NULL AND d.parked_at IS NULL AND d.next_attempt_at<=clock_timestamp()
                     AND (d.lease_until IS NULL OR d.lease_until<=clock_timestamp())
                     AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_outbox_redrive_attempt a
                         WHERE a.event_id=d.event_id AND a.published_at IS NOT NULL)
@@ -2333,7 +2343,7 @@ class InventoryCommandsTest extends InfrastructureTestBase {
                             AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_outbox_redrive_attempt ack
                                 WHERE ack.event_id=prior.id AND ack.published_at IS NOT NULL)
                     )
-                """).query(Long.class).single();
+                """).param("organizations",organizations).query(Long.class).single();
     }
     private void awaitRetryingRecord(String topic,int partition,long offset,double retriesBefore,double maximumRetries) {
         await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(100)).untilAsserted(()->{

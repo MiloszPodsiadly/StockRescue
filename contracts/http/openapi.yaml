@@ -17856,6 +17856,12 @@ components:
           type: string
         kind:
           type: string
+        maximumLength:
+          type: integer
+          format: int32
+          description: "Maximum accepted length of the trimmed mapped value, measured\
+            \ as Java String.length UTF-16 code units."
+          minimum: 1
         required:
           type: boolean
     TemplateView:
