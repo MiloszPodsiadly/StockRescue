@@ -137,16 +137,22 @@ public class ImportProcessingRepository {
         jdbc.batchUpdate("""
                 INSERT INTO stockrescue.data_import_preview_row(org_id,run_id,preview_id,preview_digest,mapping_revision,
                     validation_revision,file_id,scan_generation,record_number,canonical_sha256,logical_identity_sha256,
-                    plan_action,resolution)
-                VALUES (?,?,?,?,?,?,?,1,?,?,?,?,CAST(? AS jsonb))
+                    plan_action,resolution_sha256,resolution)
+                VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,CAST(? AS json))
                 """, rows, rows.size(), (statement, row) -> {
                     statement.setObject(1, org); statement.setObject(2, run); statement.setObject(3, manifest.id());
                     statement.setBytes(4, manifest.previewDigest()); statement.setInt(5, manifest.mappingRevision());
                     statement.setInt(6, manifest.validationRevision()); statement.setObject(7, row.fileId());
                     statement.setInt(8, row.recordNumber()); statement.setBytes(9, row.canonicalSha256());
                     statement.setBytes(10, row.logicalIdentitySha256()); statement.setString(11, row.planAction());
-                    statement.setString(12, row.resolutionJson());
+                    statement.setBytes(12, row.resolutionSha256()); statement.setString(13, row.resolutionJson());
                 });
+    }
+
+    public boolean previewPayloadRetained(UUID org, UUID run, UUID preview, int expectedRows) {
+        return client.sql("SELECT count(*) FROM stockrescue.data_import_preview_row "
+                + "WHERE org_id=:org AND run_id=:run AND preview_id=:preview AND resolution IS NOT NULL")
+                .param("org", org).param("run", run).param("preview", preview).query(Long.class).single() == expectedRows;
     }
 
     public List<PreviewRowView> previewRowPage(UUID org, UUID run, UUID previewId, int mappingRevision,
@@ -158,7 +164,7 @@ public class ImportProcessingRepository {
                     AND m.preview_digest=p.preview_digest AND m.mapping_revision=p.mapping_revision
                     AND m.validation_revision=p.validation_revision
                 WHERE p.org_id=:org AND p.run_id=:run AND p.preview_id=:preview AND p.mapping_revision=:mapping
-                    AND p.validation_revision=:validation AND p.record_number>:afterRecord
+                    AND p.validation_revision=:validation AND p.resolution IS NOT NULL AND p.record_number>:afterRecord
                 ORDER BY p.record_number LIMIT :limit
                 """)
                 .param("org", org).param("run", run).param("preview", previewId).param("mapping", mappingRevision)
@@ -283,10 +289,14 @@ public class ImportProcessingRepository {
         @Override public byte[] normalizedFingerprint() { return normalizedFingerprint.clone(); }
     }
     public record PreviewRow(UUID fileId, int recordNumber, byte[] canonicalSha256, byte[] logicalIdentitySha256,
-            String planAction, String resolutionJson) {
-        public PreviewRow { canonicalSha256 = canonicalSha256.clone(); logicalIdentitySha256 = logicalIdentitySha256.clone(); }
+            byte[] resolutionSha256, String planAction, String resolutionJson) {
+        public PreviewRow {
+            canonicalSha256 = canonicalSha256.clone(); logicalIdentitySha256 = logicalIdentitySha256.clone();
+            resolutionSha256 = resolutionSha256.clone();
+        }
         @Override public byte[] canonicalSha256() { return canonicalSha256.clone(); }
         @Override public byte[] logicalIdentitySha256() { return logicalIdentitySha256.clone(); }
+        @Override public byte[] resolutionSha256() { return resolutionSha256.clone(); }
     }
     public record PreviewRowView(int recordNumber, byte[] canonicalSha256, byte[] logicalIdentitySha256,
             String planAction, String resolutionJson) { }

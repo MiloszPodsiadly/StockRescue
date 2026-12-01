@@ -241,7 +241,7 @@ public class ImportProcessingService {
         var next = validating.validationCompleted(warnings > 0 || blocking > 0);
         runs.transition(next, validating.version(), warnings, blocking);
         audit.securityChange(actor, organization, "data-import-run", runId, "IMPORT_VALIDATION_COMPLETED",
-                Map.of("validationRevision", next.validationRevision(), "warningCount", warnings,
+                Map.of("mappingRevision", next.mappingRevision(), "validationRevision", next.validationRevision(), "warningCount", warnings,
                         "blockingCount", blocking), "Import validation completed");
         return new ValidationResult(runId, next.validationRevision(), next.status(), warnings, blocking,
                 blocking == 0, processed);
@@ -255,7 +255,7 @@ public class ImportProcessingService {
         var context = authorize(actor, organization, runId, false);
         var run = context.run();
         actions.require(actor, organization, runId, ImportRunActionPolicy.Action.READ_ISSUES);
-        if (run.validationRevision() != validationRevision || !hasCompletedValidation(run)) conflict();
+        if (run.validationRevision() != validationRevision) conflict();
         var detail = runs.detail(organization, runId).orElseThrow(OrganizationUnavailableException::new);
         if (recordNumber != null && recordNumber > detail.sourceRecordCount()) invalid();
         var page = processing.issuePage(organization, runId, validationRevision, afterId, limit + 1,
@@ -329,9 +329,10 @@ public class ImportProcessingService {
         var run = context.run();
         actions.require(actor, organization, runId, ImportRunActionPolicy.Action.READ_PREVIEW);
         if (run.mappingRevision() != mappingRevision || run.validationRevision() != validationRevision
-                || (run.status() != ImportRunStatus.PREVIEWED && run.status() != ImportRunStatus.READY_TO_COMMIT)) conflict();
+                || !run.status().exposesCurrentPreview()) conflict();
         var manifest = processing.preview(organization, runId, run.previewDigest()).orElseThrow(OrganizationUnavailableException::new);
         if (manifest.mappingRevision() != mappingRevision || manifest.validationRevision() != validationRevision) conflict();
+        if (!processing.previewPayloadRetained(organization, runId, manifest.id(), manifest.recordCount())) stalePreview();
         var rows = processing.previewRowPage(organization, runId, manifest.id(), mappingRevision, validationRevision,
                 afterRecordNumber, limit + 1);
         var visible = rows.stream().limit(limit).toList();
@@ -519,10 +520,11 @@ public class ImportProcessingService {
                 byte[] identityHash = digestBytes(identity.getBytes(StandardCharsets.UTF_8));
                 rowHashes.add(hex(canonicalHash));
                 String resolutionJson = json.writeValueAsString(new TreeMap<>(evaluated.resolution().evidence()));
+                byte[] resolutionSha256 = digestBytes(resolutionJson.getBytes(StandardCharsets.UTF_8));
                 resolutionHashes.add(hex(canonicalHash) + ":" + evaluated.resolution().planAction() + ":"
-                        + hex(digestBytes(resolutionJson.getBytes(StandardCharsets.UTF_8))));
+                        + hex(resolutionSha256));
                 rows.add(new PreviewRow(file.id(), source.recordNumber(), canonicalHash, identityHash,
-                        evaluated.resolution().planAction(), resolutionJson));
+                        resolutionSha256, evaluated.resolution().planAction(), resolutionJson));
                 activationRows.add(new ActivationRow(file.id(), source.recordNumber(), source.rawValuesSha256(),
                         canonicalHash, evaluated.values(), evaluated.resolution().planAction(), evaluated.resolution().evidence()));
                 if ("CREATE".equals(evaluated.resolution().planAction())) creates++;
@@ -543,16 +545,18 @@ public class ImportProcessingService {
         byte[] normalized = normalizedFingerprint(organization, run, mapping, rowHashes);
         var evidenceDigest = newDigest();
         for (String resolutionHash : resolutionHashes) update(evidenceDigest, resolutionHash);
+        byte[] resolutionEvidenceSha256 = evidenceDigest.digest();
         byte[] openingScope = openingEvidence == null ? new byte[0]
                 : framedDigest(run.storeId().toString(), hex(normalized), Integer.toString(processed), quantityTotal.toString(),
                         openingEvidence.sourceDocumentType(), openingEvidence.sourceDocumentReference(),
                         openingEvidence.cutoverAt().toInstant().toString(), openingEvidence.storeTimezone(),
                         Boolean.toString(openingEvidence.completePhysicalScope()));
         byte[] previewDigest = previewDigest(organization, run, mapping, file.rawSha256(), normalized,
-                evidenceDigest.digest(), framedDigest(hex(openingScope), storeMode == null ? "NOT_APPLICABLE" : storeMode.name()));
+                resolutionEvidenceSha256, framedDigest(hex(openingScope), storeMode == null ? "NOT_APPLICABLE" : storeMode.name()));
         var manifestDoc = new TreeMap<String, Object>();
         manifestDoc.put("sourceRawSha256", hex(file.rawSha256()));
         manifestDoc.put("normalizedSha256", hex(normalized));
+        manifestDoc.put("resolutionEvidenceSha256", hex(resolutionEvidenceSha256));
         manifestDoc.put("mappingSha256", hex(mapping.digest()));
         manifestDoc.put("mappingRevision", run.mappingRevision());
         manifestDoc.put("schemaVersion", mapping.schemaVersion());
@@ -731,18 +735,6 @@ public class ImportProcessingService {
                 || dataset == ImportDataset.DAILY_SALES || dataset == ImportDataset.AVAILABILITY;
     }
 
-    private static boolean hasCompletedValidation(ImportRun run) {
-        return switch (run.status()) {
-            case VALIDATED, VALIDATED_WITH_WARNINGS, PREVIEWED, READY_TO_COMMIT, COMMITTING, COMMITTED, RECONCILED -> true;
-            case FAILED_RECOVERABLE -> run.retryStatus() == ImportRunStatus.VALIDATED
-                    || run.retryStatus() == ImportRunStatus.VALIDATED_WITH_WARNINGS
-                    || run.retryStatus() == ImportRunStatus.PREVIEWED
-                    || run.retryStatus() == ImportRunStatus.READY_TO_COMMIT;
-            case FAILED_TERMINAL, ABORTED -> run.previewDigest() != null;
-            default -> false;
-        };
-    }
-
     private static String planAction(ImportDataset dataset) {
         return switch (dataset) {
             case STORES, PRODUCTS, LOTS -> "CREATE";
@@ -752,6 +744,15 @@ public class ImportProcessingService {
     }
 
     static String logicalIdentity(ImportDataset dataset, Map<String, String> values, Map<String, Object> evidence) {
+        if (dataset == ImportDataset.OPENING_STOCK) {
+            Object storeId = evidence.get("storeId");
+            Object productId = evidence.get("productId");
+            Object lotId = evidence.get("lotId");
+            Object locationId = evidence.get("locationId");
+            if (!(storeId instanceof String) || !(productId instanceof String)
+                    || !(lotId instanceof String) || !(locationId instanceof String)) return null;
+            return lengthFramed(List.of((String) storeId, (String) productId, (String) lotId, (String) locationId));
+        }
         if (dataset == ImportDataset.DAILY_SALES || dataset == ImportDataset.AVAILABILITY) {
             Object storeId = evidence.get("storeId");
             Object productId = evidence.get("productId");
@@ -762,7 +763,7 @@ public class ImportProcessingService {
             case STORES -> List.of("external_store_id");
             case PRODUCTS -> List.of("sku");
             case LOTS -> List.of("sku", "manufacturer_lot", "manufacturer_identity_key");
-            case OPENING_STOCK -> List.of("store", "sku", "lot", "manufacturer_identity_key", "storage_location");
+            case OPENING_STOCK -> throw new IllegalStateException("Opening identity uses resolved canonical references");
             case DAILY_SALES, AVAILABILITY -> throw new IllegalStateException("Historical identity uses resolved canonical references");
         };
         if (keys.stream().filter(key -> !"manufacturer_identity_key".equals(key)).anyMatch(key -> values.get(key) == null)) return null;

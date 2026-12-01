@@ -110,6 +110,81 @@ class ImportProcessingContractTest {
     }
 
     @Test
+    void openingIdentityUsesResolvedPhysicalPositionAndRequiresEveryCanonicalReference() {
+        var evidence = Map.<String, Object>of("storeId", "store-id", "productId", "product-id",
+                "lotId", "lot-id", "locationId", "location-id");
+        var keyedRow = Map.of("store", "STORE-A", "sku", "BREAD-1", "lot", "LOT-1",
+                "manufacturer_identity_key", "registry:maker", "storage_location", "A-01",
+                "quantity", "25", "source_reference", "count:first");
+        var aliasedZeroRow = Map.of("store", "store alias", "sku", "bread alias", "lot", "lot alias",
+                "storage_location", "shelf alias", "quantity", "0", "source_reference", "count:second");
+
+        String identity = ImportProcessingService.logicalIdentity(ImportDataset.OPENING_STOCK, keyedRow, evidence);
+        assertThat(ImportProcessingService.logicalIdentity(ImportDataset.OPENING_STOCK, aliasedZeroRow, evidence))
+                .isEqualTo(identity);
+        assertThat(ImportProcessingService.logicalIdentity(ImportDataset.OPENING_STOCK, keyedRow,
+                Map.of("storeId", "store-id", "productId", "product-id", "lotId", "other-lot-id",
+                        "locationId", "location-id"))).isNotEqualTo(identity);
+        assertThat(ImportProcessingService.logicalIdentity(ImportDataset.OPENING_STOCK, keyedRow,
+                Map.of("storeId", "store-id", "productId", "product-id", "lotId", "lot-id",
+                        "locationId", "other-location-id"))).isNotEqualTo(identity);
+        assertThat(ImportProcessingService.logicalIdentity(ImportDataset.OPENING_STOCK, keyedRow,
+                Map.of("storeId", "store-id", "productId", "product-id", "locationId", "location-id")))
+                .isNull();
+    }
+
+    @Test
+    void sourceReferenceLimitsFollowDatasetAndJavaStringLengthAfterNormalization() {
+        var canonicalizer = new ImportRowCanonicalizer();
+        var openingMapping = new ImportMapping(Map.of("store", "store", "sku", "sku", "lot", "lot",
+                "storage_location", "location", "quantity", "quantity", "as_of_date", "date",
+                "source_reference", "reference"), java.util.Set.of(), ImportMapping.DateFormat.ISO_8601,
+                ImportMapping.QuantityFormat.INTEGER_EA);
+        var openingAtLimit = new java.util.HashMap<>(openingRow("1"));
+        String openingUnicodeReference = "😀".repeat(100);
+        openingAtLimit.put("reference", " " + openingUnicodeReference + " ");
+        var acceptedOpening = canonicalizer.canonicalize(ImportDataset.OPENING_STOCK, openingMapping, openingAtLimit);
+        assertThat(acceptedOpening.issues()).isEmpty();
+        assertThat(acceptedOpening.values().get("source_reference")).isEqualTo(openingUnicodeReference);
+        var overLimitOpening = new java.util.HashMap<>(openingRow("1"));
+        overLimitOpening.put("reference", "x".repeat(201));
+        assertThat(canonicalizer.canonicalize(ImportDataset.OPENING_STOCK, openingMapping, overLimitOpening)
+                .issues()).extracting(ImportRowCanonicalizer.Issue::field).contains("source_reference");
+
+        var salesMapping = new ImportMapping(Map.of("store", "store", "sku", "sku", "local_date", "date",
+                "sold_quantity", "quantity", "source_reference", "reference"), java.util.Set.of(),
+                ImportMapping.DateFormat.ISO_8601, ImportMapping.QuantityFormat.INTEGER_EA);
+        var salesAtLimit = Map.of("store", "STORE-A", "sku", "BREAD-1", "date", "2026-11-26",
+                "quantity", "1", "reference", "y".repeat(256));
+        assertThat(canonicalizer.canonicalize(ImportDataset.DAILY_SALES, salesMapping, salesAtLimit).issues()).isEmpty();
+        var salesUnicodeLimit = Map.of("store", "STORE-A", "sku", "BREAD-1", "date", "2026-11-26",
+                "quantity", "1", "reference", "😀".repeat(128));
+        assertThat(canonicalizer.canonicalize(ImportDataset.DAILY_SALES, salesMapping, salesUnicodeLimit).issues()).isEmpty();
+        var overLimitSales = Map.of("store", "STORE-A", "sku", "BREAD-1", "date", "2026-11-26",
+                "quantity", "1", "reference", "y".repeat(257));
+        assertThat(canonicalizer.canonicalize(ImportDataset.DAILY_SALES, salesMapping, overLimitSales)
+                .issues()).extracting(ImportRowCanonicalizer.Issue::field).contains("source_reference");
+
+        var availabilityMapping = new ImportMapping(Map.of("store", "store", "sku", "sku", "local_date", "date",
+                "in_stock_flag", "available", "source_reference", "reference"), java.util.Set.of(),
+                ImportMapping.DateFormat.ISO_8601, ImportMapping.QuantityFormat.NONE);
+        var availabilityAtLimit = Map.of("store", "STORE-A", "sku", "BREAD-1", "date", "2026-11-26",
+                "available", "true", "reference", "a".repeat(256));
+        assertThat(canonicalizer.canonicalize(ImportDataset.AVAILABILITY, availabilityMapping,
+                availabilityAtLimit).issues()).isEmpty();
+        var availabilityOverLimit = Map.of("store", "STORE-A", "sku", "BREAD-1", "date", "2026-11-26",
+                "available", "true", "reference", "a".repeat(257));
+        assertThat(canonicalizer.canonicalize(ImportDataset.AVAILABILITY, availabilityMapping,
+                availabilityOverLimit).issues()).extracting(ImportRowCanonicalizer.Issue::field)
+                .contains("source_reference");
+
+        var controlCharacter = new java.util.HashMap<>(openingRow("1"));
+        controlCharacter.put("reference", "count\u0000physical");
+        assertThat(canonicalizer.canonicalize(ImportDataset.OPENING_STOCK, openingMapping, controlCharacter)
+                .issues()).extracting(ImportRowCanonicalizer.Issue::field).contains("source_reference");
+    }
+
+    @Test
     void safeCsvNeutralizesFormulaPrefixesAfterWhitespaceAndControlCharacters() {
         assertThat(ImportProcessingService.csv("=1+1")).isEqualTo("\"'=1+1\"");
         assertThat(ImportProcessingService.csv("\t =1+1")).isEqualTo("\"'\t =1+1\"");

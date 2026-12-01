@@ -19,6 +19,7 @@ public class ImportRetentionService {
     private static final int RUN_BATCH_SIZE = 100;
     private static final int FILE_BATCH_SIZE = 500;
     private static final int STAGING_BATCH_SIZE = 2_000;
+    private static final int PREVIEW_PAYLOAD_BATCH_SIZE = 5_000;
     private static final int MAX_BATCHES = 20;
     private static final int MAX_INACTIVE_DAYS = 365;
     private static final Duration MAX_CYCLE_TIME = Duration.ofSeconds(30);
@@ -87,7 +88,20 @@ public class ImportRetentionService {
         }
         int files = retention.purgeExpiredFiles(filesBefore, now, FILE_BATCH_SIZE);
         int stagingRows = retention.purgeExpiredStaging(stagingBefore, now, STAGING_BATCH_SIZE);
-        return new ImportRetentionRepository.BatchResult(inactiveRuns.size(), files, stagingRows);
+        var previewPayloadBatch = retention.lockExpiredPreviewPayload(stagingBefore, PREVIEW_PAYLOAD_BATCH_SIZE);
+        for (var candidate : previewPayloadBatch) {
+            audit.systemSecurityChangeWithId(candidate.organizationId(), "data-import-preview-retention",
+                    candidate.organizationId(), "IMPORT_PREVIEW_PAYLOAD_PURGED",
+                    Map.of("rows", candidate.rowCount(), "payloadBytes", candidate.payloadBytes()),
+                    "Aged terminal preview resolution payload was compacted; immutable proof was retained");
+        }
+        var purgedPreviewPayload = retention.purgeExpiredPreviewPayload(stagingBefore, PREVIEW_PAYLOAD_BATCH_SIZE);
+        if (!purgedPreviewPayload.equals(previewPayloadBatch)) {
+            throw new IllegalStateException("Locked preview retention candidates changed before purge");
+        }
+        int previewRows = purgedPreviewPayload.stream().mapToInt(ImportRetentionRepository.PurgedPreviewPayload::rowCount)
+                .sum();
+        return new ImportRetentionRepository.BatchResult(inactiveRuns.size(), files, stagingRows, previewRows);
     }
 
     private static Duration clampCycleTime(Duration configured) {

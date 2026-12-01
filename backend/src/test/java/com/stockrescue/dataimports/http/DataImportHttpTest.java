@@ -252,9 +252,9 @@ class DataImportHttpTest extends InfrastructureTestBase {
         assertThat(tree(inspected).path("rows")).isEmpty();
         assertThat(inspected.body()).doesNotContain(rawSentinel);
         String actions = tree(inspected).path("allowedActions").toString();
-        assertThat(actions).contains("READ_RUN", "READ_MAPPING");
+        assertThat(actions).contains("READ_RUN");
         assertThat(actions).doesNotContain("READ_RAW_ROWS", "READ_ISSUES", "DOWNLOAD_ISSUE_REPORT",
-                "EDIT_MAPPING", "VALIDATE", "ABORT", "ACTIVATE", "APPROVE_CUTOVER");
+                "READ_MAPPING", "READ_PREVIEW", "EDIT_MAPPING", "VALIDATE", "ABORT", "ACTIVATE", "APPROVE_CUTOVER");
         var directValidation = analystBrowser.writeJson("POST", runPath(organization, runId) + "/validation", Map.of());
         assertThat(directValidation.statusCode()).as(directValidation.body()).isEqualTo(403);
     }
@@ -1071,6 +1071,67 @@ class DataImportHttpTest extends InfrastructureTestBase {
                         Map.of("source", "Supplier safety notice", "reference", "supplier:cutover-status-restored")));
         assertThat(restoredSafetyEvidence.statusCode()).as(restoredSafetyEvidence.body()).isEqualTo(201);
 
+        String exactOpeningHeaders = "store,sku,lot,manufacturer_identity_key,storage_location,quantity,as_of_date,source_reference";
+        var duplicatePositions = stageRun(owner, organization, scopedSource, cutoverStore, "OPENING_STOCK",
+                exactOpeningHeaders,
+                "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:cutover-maker,A-01,100," + cutoverDate + ",count:position-a\r\n"
+                        + "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,,A-01,0," + cutoverDate + ",count:position-b");
+        var duplicatePositionValidation = owner.writeJson("POST",
+                runPath(organization, duplicatePositions.runId()) + "/validation", Map.of());
+        assertThat(duplicatePositionValidation.statusCode()).as(duplicatePositionValidation.body()).isEqualTo(200);
+        assertThat(tree(duplicatePositionValidation).path("blockingCount").asInt()).isEqualTo(2);
+        var duplicatePositionIssues = owner.get(runPath(organization, duplicatePositions.runId())
+                + "/issues?validationRevision=1&limit=10");
+        assertThat(duplicatePositionIssues.body()).contains("DUPLICATE_LOGICAL_ROW");
+        assertThat(duplicatePositionIssues.body()).doesNotContain("AMBIGUOUS_LOT_IDENTITY");
+        var blockedDuplicatePreview = owner.writeJson("POST", runPath(organization, duplicatePositions.runId()) + "/preview",
+                Map.of("openingCountEvidence", Map.of("sourceDocumentType", "PHYSICAL_COUNT",
+                        "sourceDocumentReference", "duplicate-physical-position", "cutoverAt", cutoverAt.toString(),
+                        "completePhysicalScope", true)));
+        assertProblem(blockedDuplicatePreview, 409, "IMPORT_INVALID_TRANSITION");
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_cutover_approval WHERE org_id=:org AND run_id=:run")
+                .param("org", organization).param("run", duplicatePositions.runId()).query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_activation_outcome WHERE org_id=:org AND run_id=:run")
+                .param("org", organization).param("run", duplicatePositions.runId()).query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_outbox_event WHERE org_id=:org AND run_id=:run")
+                .param("org", organization).param("run", duplicatePositions.runId()).query(Long.class).single()).isZero();
+        assertThat(owner.writeJson("POST", runPath(organization, duplicatePositions.runId()) + "/abort", Map.of())
+                .statusCode()).isEqualTo(200);
+
+        var openingReferenceAtLimit = stageRun(owner, organization, scopedSource, cutoverStore, "OPENING_STOCK",
+                exactOpeningHeaders,
+                "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:cutover-maker,A-01,1," + cutoverDate + "," + "r".repeat(200));
+        var openingReferenceAtLimitValidation = owner.writeJson("POST",
+                runPath(organization, openingReferenceAtLimit.runId()) + "/validation", Map.of());
+        assertThat(tree(openingReferenceAtLimitValidation).path("blockingCount").asInt()).isZero();
+        assertThat(owner.writeJson("POST", runPath(organization, openingReferenceAtLimit.runId()) + "/abort", Map.of())
+                .statusCode()).isEqualTo(200);
+        var openingReferenceOverLimit = stageRun(owner, organization, scopedSource, cutoverStore, "OPENING_STOCK",
+                exactOpeningHeaders,
+                "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:cutover-maker,A-01,1," + cutoverDate + "," + "r".repeat(201));
+        var openingReferenceOverLimitValidation = owner.writeJson("POST",
+                runPath(organization, openingReferenceOverLimit.runId()) + "/validation", Map.of());
+        assertThat(tree(openingReferenceOverLimitValidation).path("blockingCount").asInt()).isEqualTo(1);
+        assertThat(owner.get(runPath(organization, openingReferenceOverLimit.runId())
+                + "/issues?validationRevision=1&limit=10").body()).contains("source_reference", "FIELD_INVALID");
+        assertThat(owner.writeJson("POST", runPath(organization, openingReferenceOverLimit.runId()) + "/abort", Map.of())
+                .statusCode()).isEqualTo(200);
+
+        String historyHeaders = "store,sku,local_date,sold_quantity,source_reference";
+        String historyPrefix = "CUTOVER-STORE,CUTOVER-BAKERY," + cutoverDate.minusDays(1) + ",1,";
+        var historyReferenceAtLimit = stageRun(owner, organization, scopedSource, cutoverStore, "DAILY_SALES",
+                historyHeaders, historyPrefix + "h".repeat(256));
+        var historyReferenceAtLimitValidation = owner.writeJson("POST",
+                runPath(organization, historyReferenceAtLimit.runId()) + "/validation", Map.of());
+        assertThat(tree(historyReferenceAtLimitValidation).path("blockingCount").asInt()).isZero();
+        var historyReferenceOverLimit = stageRun(owner, organization, scopedSource, cutoverStore, "DAILY_SALES",
+                historyHeaders, historyPrefix + "h".repeat(257));
+        var historyReferenceOverLimitValidation = owner.writeJson("POST",
+                runPath(organization, historyReferenceOverLimit.runId()) + "/validation", Map.of());
+        assertThat(tree(historyReferenceOverLimitValidation).path("blockingCount").asInt()).isEqualTo(1);
+        assertThat(owner.get(runPath(organization, historyReferenceOverLimit.runId())
+                + "/issues?validationRevision=1&limit=10").body()).contains("source_reference", "FIELD_INVALID");
+
         var staleOpening = prepareOpeningRun(owner, organization, scopedSource, cutoverStore, cutoverAt,
                 "stale-cutover-count", "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,A-01,100," + cutoverDate + ",count:stale-row-1\r\n"
                         + "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,A-02,0," + cutoverDate + ",count:stale-row-2");
@@ -1087,13 +1148,34 @@ class DataImportHttpTest extends InfrastructureTestBase {
                         "provenance", Map.of("source", "Original package", "reference", "package:other-cutover-date-label"))));
         assertThat(otherManufacturerLot.statusCode()).as(otherManufacturerLot.body()).isEqualTo(201);
         UUID otherLot = UUID.fromString(tree(otherManufacturerLot).path("id").asString());
-        var staleActivation=activate(owner, organization, staleOpening.runId());
+        var otherLotSafety = owner.writeJson("POST", "/api/v1/organizations/" + organization + "/lots/" + otherLot
+                + "/safety-status-evidence", Map.of("requestId", UUID.randomUUID(), "expectedVersion", 0,
+                        "reason", "Review safety evidence for the second manufacturer lot",
+                        "recallState", "NOT_REPORTED", "damageState", "NOT_REPORTED", "provenance",
+                        Map.of("source", "Supplier safety notice", "reference", "supplier:other-cutover-lot")));
+        assertThat(otherLotSafety.statusCode()).as(otherLotSafety.body()).isEqualTo(201);
+        var staleActivation=activate(approver, organization, staleOpening.runId());
         assertProblem(staleActivation,409,"IMPORT_STALE_PREVIEW");
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.stock_movement WHERE org_id=:org AND store_id=:store")
                 .param("org",organization).param("store",cutoverStore).query(Long.class).single()).isZero();
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_activation_outcome WHERE org_id=:org AND run_id=:run")
                 .param("org",organization).param("run",staleOpening.runId()).query(Long.class).single()).isZero();
         assertThat(owner.writeJson("POST",runPath(organization,staleOpening.runId())+"/abort",Map.of()).statusCode()).isEqualTo(200);
+
+        var separateCanonicalPositions = stageRun(owner, organization, scopedSource, cutoverStore, "OPENING_STOCK",
+                exactOpeningHeaders,
+                "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:cutover-maker,A-01,1," + cutoverDate + ",count:lot-a\r\n"
+                        + "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:another-cutover-maker,A-01,2," + cutoverDate + ",count:lot-b\r\n"
+                        + "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:cutover-maker,A-02,3," + cutoverDate + ",count:location-b");
+        var separateCanonicalValidation = owner.writeJson("POST",
+                runPath(organization, separateCanonicalPositions.runId()) + "/validation", Map.of());
+        assertThat(separateCanonicalValidation.statusCode()).as(separateCanonicalValidation.body()).isEqualTo(200);
+        var separateCanonicalIssues = owner.get(runPath(organization, separateCanonicalPositions.runId())
+                + "/issues?validationRevision=1&limit=10");
+        assertThat(tree(separateCanonicalValidation).path("blockingCount").asInt())
+                .as(separateCanonicalIssues.body()).isZero();
+        assertThat(owner.writeJson("POST", runPath(organization, separateCanonicalPositions.runId()) + "/abort", Map.of())
+                .statusCode()).isEqualTo(200);
 
         var ambiguousOpening = stageRun(owner, organization, scopedSource, cutoverStore, "OPENING_STOCK",
                 codeOnlyOpeningHeaders, "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,A-01,100," + cutoverDate + ",count:ambiguous");
@@ -1103,10 +1185,16 @@ class DataImportHttpTest extends InfrastructureTestBase {
         var ambiguousIssues = owner.get(runPath(organization, ambiguousOpening.runId()) + "/issues?validationRevision=1&limit=10");
         assertThat(ambiguousIssues.body()).contains("AMBIGUOUS_LOT_IDENTITY");
         assertThat(owner.writeJson("POST",runPath(organization,ambiguousOpening.runId())+"/abort",Map.of()).statusCode()).isEqualTo(200);
+        var abortedActions = tree(owner.get(runPath(organization, ambiguousOpening.runId())))
+                .path("allowedActions").toString();
+        assertThat(abortedActions).contains("READ_ISSUES", "DOWNLOAD_ISSUE_REPORT");
+        assertThat(owner.get(runPath(organization, ambiguousOpening.runId()) + "/issues?validationRevision=1&limit=10")
+                .statusCode()).isEqualTo(200);
+        assertThat(owner.get(runPath(organization, ambiguousOpening.runId())
+                + "/issues.csv?validationRevision=1&limit=10").statusCode()).isEqualTo(200);
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.stock_movement WHERE org_id=:org AND store_id=:store")
                 .param("org", organization).param("store", cutoverStore).query(Long.class).single()).isZero();
 
-        String exactOpeningHeaders = "store,sku,lot,manufacturer_identity_key,storage_location,quantity,as_of_date,source_reference";
         var opening = prepareOpeningRun(owner, organization, scopedSource, cutoverStore, cutoverAt,
                 "cutover-count-2026-11", exactOpeningHeaders,
                 "CUTOVER-STORE,CUTOVER-BAKERY,CUTOVER-LOT-01,registry:cutover-maker,A-01,100," + cutoverDate + ",count:row-1\r\n"
@@ -1316,9 +1404,37 @@ class DataImportHttpTest extends InfrastructureTestBase {
         var secondApproval = approver.writeJson("POST", runPath(organization, secondOpening.runId()) + "/cutover-approval",
                 Map.of("previewSha256", secondOpening.previewSha256(), "confirmed", true));
         assertThat(secondApproval.statusCode()).as(secondApproval.body()).isEqualTo(200);
+        var competingManager = account();
+        membership(organization, competingManager.id, "ORG_ADMIN");
+        var competingManagerBrowser = competingManager.browser();
+        long semanticClaimsBeforeRejectedAttempt = jdbc.sql(
+                "SELECT count(*) FROM stockrescue.data_import_semantic_activation WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single();
+        var unauthorizedActions = tree(competingManagerBrowser.get(runPath(organization, secondOpening.runId())))
+                .path("allowedActions").toString();
+        assertThat(unauthorizedActions).doesNotContain("ACTIVATE");
+        assertProblem(activate(competingManagerBrowser, organization, secondOpening.runId()),
+                409, "IMPORT_INVALID_TRANSITION");
+        assertThat(jdbc.sql("SELECT status FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run")
+                .param("org", organization).param("run", secondOpening.runId()).query(String.class).single())
+                .isEqualTo("READY_TO_COMMIT");
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_semantic_activation WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single()).isEqualTo(semanticClaimsBeforeRejectedAttempt);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org AND resource_id=:run AND action='IMPORT_DUPLICATE_DETECTED'")
+                .param("org", organization).param("run", secondOpening.runId()).query(Long.class).single()).isZero();
         var duplicateOpening = activate(approver, organization, secondOpening.runId());
         assertThat(duplicateOpening.statusCode()).as(duplicateOpening.body()).isEqualTo(200);
         assertThat(tree(duplicateOpening).path("status").asString()).isEqualTo("DUPLICATE");
+        var duplicateActions = tree(approver.get(runPath(organization, secondOpening.runId())))
+                .path("allowedActions").toString();
+        assertThat(duplicateActions).contains("READ_ISSUES", "DOWNLOAD_ISSUE_REPORT", "READ_MAPPING");
+        assertThat(duplicateActions).doesNotContain("READ_PREVIEW");
+        assertThat(approver.get(runPath(organization, secondOpening.runId()) + "/issues?validationRevision=1&limit=10")
+                .statusCode()).isEqualTo(200);
+        assertThat(approver.get(runPath(organization, secondOpening.runId())
+                + "/issues.csv?validationRevision=1&limit=10").statusCode()).isEqualTo(200);
+        assertProblem(approver.get(runPath(organization, secondOpening.runId())
+                + "/preview?mappingRevision=1&validationRevision=1&limit=10"), 409, "IMPORT_INVALID_TRANSITION");
         assertThat(tree(approver.get(runPath(organization, secondOpening.runId())))
                 .path("duplicateOfRunId").asString()).isEqualTo(opening.runId().toString());
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_activation_outcome WHERE org_id=:org AND run_id=:run")
@@ -1327,6 +1443,73 @@ class DataImportHttpTest extends InfrastructureTestBase {
                 .param("org", organization).param("store", cutoverStore).query(Long.class).single()).isEqualTo(95L);
         assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.stock_movement WHERE org_id=:org AND store_id=:store AND operation='OPENING_BALANCE'")
                 .param("org", organization).param("store", cutoverStore).query(Long.class).single()).isEqualTo(1);
+
+        var terminalPreviewRuns = java.util.List.of(opening.runId(), secondOpening.runId());
+        var previewPayloadBefore = jdbc.sql("""
+                SELECT count(*)::integer AS rows,count(resolution)::integer AS retained,
+                    coalesce(sum(octet_length(resolution::text)),0)::bigint AS bytes
+                FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id IN (:runs)
+                """).param("org", organization).param("runs", terminalPreviewRuns)
+                .query((row, index) -> new PreviewPayloadStats(row.getInt("rows"), row.getInt("retained"),
+                        row.getLong("bytes"))).single();
+        assertThat(previewPayloadBefore.rows()).isPositive();
+        assertThat(previewPayloadBefore.retained()).isEqualTo(previewPayloadBefore.rows());
+        long previewUsageBefore = jdbc.sql("SELECT preview_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single();
+        long evidenceUsageBefore = jdbc.sql("SELECT evidence_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single();
+        Instant agedAt = Instant.now().minus(Duration.ofDays(366));
+        ageTerminalPreviewRuns(organization, agedAt, terminalPreviewRuns);
+        int purgedRows = importRetention.runCycle(agedAt.plus(Duration.ofDays(365)));
+        assertThat(purgedRows).isEqualTo(previewPayloadBefore.rows());
+        var previewPayloadAfter = jdbc.sql("""
+                SELECT count(*)::integer AS rows,count(resolution)::integer AS retained,
+                    coalesce(sum(octet_length(resolution::text)),0)::bigint AS bytes,
+                    count(resolution_sha256)::integer AS proof_rows
+                FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id IN (:runs)
+                """).param("org", organization).param("runs", terminalPreviewRuns)
+                .query((row, index) -> new PreviewPayloadStats(row.getInt("rows"), row.getInt("retained"),
+                        row.getLong("bytes"), row.getInt("proof_rows"))).single();
+        assertThat(previewPayloadAfter.rows()).isEqualTo(previewPayloadBefore.rows());
+        assertThat(previewPayloadAfter.retained()).isZero();
+        assertThat(previewPayloadAfter.proofRows()).isEqualTo(previewPayloadBefore.rows());
+        assertThat(jdbc.sql("SELECT preview_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single())
+                .isEqualTo(previewUsageBefore - previewPayloadBefore.bytes());
+        assertThat(jdbc.sql("SELECT evidence_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single()).isEqualTo(evidenceUsageBefore);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED' "
+                + "AND changes->>'rows'=:rows AND changes->>'payloadBytes'=:bytes")
+                .param("org", organization).param("rows", Integer.toString(previewPayloadBefore.rows()))
+                .param("bytes", Long.toString(previewPayloadBefore.bytes())).query(Long.class).single()).isEqualTo(1);
+
+        var originalRecovery = owner.get(runPath(organization, opening.runId()) + "/activation-outcome");
+        assertThat(originalRecovery.statusCode()).as(originalRecovery.body()).isEqualTo(200);
+        assertThat(tree(originalRecovery).path("status").asString()).isEqualTo("RECONCILED");
+        var duplicateRecovery = owner.get(runPath(organization, secondOpening.runId()) + "/activation-outcome");
+        assertThat(duplicateRecovery.statusCode()).as(duplicateRecovery.body()).isEqualTo(200);
+        assertThat(tree(duplicateRecovery).path("status").asString()).isEqualTo("DUPLICATE");
+
+        var originalReplay = activate(approver, organization, opening.runId());
+        assertThat(originalReplay.statusCode()).as(originalReplay.body()).isEqualTo(200);
+        assertThat(tree(originalReplay).path("idempotentReplay").asBoolean()).isTrue();
+        var duplicateRunView = tree(approver.get(runPath(organization, secondOpening.runId())));
+        var duplicateReplayRequest = Map.of("manifestId", duplicateRunView.path("previewManifestId").asString(),
+                "expectedPreviewSha256", duplicateRunView.path("previewSha256").asString(),
+                "expectedRunVersion", duplicateRunView.path("version").asLong() - 1,
+                "countManifestId", duplicateRunView.path("countManifestId").asString(),
+                "approvalId", duplicateRunView.path("approvalId").asString());
+        var duplicateReplay = approver.writeJson("POST", runPath(organization, secondOpening.runId()) + "/activate",
+                duplicateReplayRequest);
+        assertThat(duplicateReplay.statusCode()).as(duplicateReplay.body()).isEqualTo(200);
+        assertThat(tree(duplicateReplay).path("status").asString()).isEqualTo("DUPLICATE");
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_outbox_event WHERE org_id=:org "
+                + "AND run_id=:run AND event_type='ImportActivated'")
+                .param("org", organization).param("run", opening.runId()).query(Long.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.data_import_outbox_event WHERE org_id=:org "
+                + "AND run_id=:run AND event_type='ImportActivated'")
+                .param("org", organization).param("run", secondOpening.runId()).query(Long.class).single()).isZero();
     }
 
     @Test
@@ -1527,6 +1710,39 @@ class DataImportHttpTest extends InfrastructureTestBase {
                 2_000, locationCount, uploadMappingMillis, validationMillis, previewMillis, activationMillis,
                 TimeUnit.NANOSECONDS.toMillis(reconciliationNanos.get()), Runtime.getRuntime().availableProcessors(),
                 Runtime.getRuntime().maxMemory(), System.getProperty("os.name"), pgVersion, pgSharedBuffers);
+
+        var largePreviewBefore = jdbc.sql("""
+                SELECT count(*)::integer AS rows,count(resolution)::integer AS retained,
+                    coalesce(sum(octet_length(resolution::text)),0)::bigint AS bytes
+                FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id=:run
+                """).param("org", organization).param("run", staged.runId())
+                .query((row, index) -> new PreviewPayloadStats(row.getInt("rows"), row.getInt("retained"),
+                        row.getLong("bytes"))).single();
+        assertThat(largePreviewBefore.rows()).isEqualTo(2_000);
+        assertThat(largePreviewBefore.retained()).isEqualTo(2_000);
+        long largePreviewUsage = jdbc.sql("SELECT preview_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single();
+        long largeEvidenceUsage = jdbc.sql("SELECT evidence_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single();
+        Instant agedAt = Instant.now().minus(Duration.ofDays(366));
+        ageTerminalPreviewRuns(organization, agedAt, java.util.List.of(staged.runId()));
+        assertThat(importRetention.runCycle(agedAt.plus(Duration.ofDays(365)))).isEqualTo(2_000);
+        var largePreviewAfter = jdbc.sql("""
+                SELECT count(*)::integer AS rows,count(resolution)::integer AS retained,
+                    coalesce(sum(octet_length(resolution::text)),0)::bigint AS bytes,
+                    count(resolution_sha256)::integer AS proof_rows
+                FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id=:run
+                """).param("org", organization).param("run", staged.runId())
+                .query((row, index) -> new PreviewPayloadStats(row.getInt("rows"), row.getInt("retained"),
+                        row.getLong("bytes"), row.getInt("proof_rows"))).single();
+        assertThat(largePreviewAfter.rows()).isEqualTo(2_000);
+        assertThat(largePreviewAfter.retained()).isZero();
+        assertThat(largePreviewAfter.proofRows()).isEqualTo(2_000);
+        assertThat(jdbc.sql("SELECT preview_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single())
+                .isEqualTo(largePreviewUsage - largePreviewBefore.bytes());
+        assertThat(jdbc.sql("SELECT evidence_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single()).isEqualTo(largeEvidenceUsage);
     }
 
     @Test
@@ -2121,6 +2337,48 @@ class DataImportHttpTest extends InfrastructureTestBase {
         return intent;
     }
 
+    private static void ageTerminalPreviewRuns(UUID organization, Instant ageTo, java.util.List<UUID> runIds)
+            throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            connection.setAutoCommit(false);
+            try {
+                try (var statement = connection.createStatement()) {
+                    statement.execute("ALTER TABLE stockrescue.data_import_run DISABLE TRIGGER data_import_run_guard");
+                    statement.execute("ALTER TABLE stockrescue.data_import_preview_manifest "
+                            + "DISABLE TRIGGER data_import_preview_manifest_immutable");
+                }
+                try (var runUpdate = connection.prepareStatement("UPDATE stockrescue.data_import_run "
+                        + "SET created_at=?,updated_at=? WHERE org_id=? AND id=? AND status IN ('RECONCILED','DUPLICATE')");
+                     var manifestUpdate = connection.prepareStatement("UPDATE stockrescue.data_import_preview_manifest "
+                        + "SET created_at=? WHERE org_id=? AND run_id=?")) {
+                    var timestamp = ageTo.atOffset(ZoneOffset.UTC);
+                    for (UUID runId : runIds) {
+                        runUpdate.setObject(1, timestamp);
+                        runUpdate.setObject(2, timestamp);
+                        runUpdate.setObject(3, organization);
+                        runUpdate.setObject(4, runId);
+                        if (runUpdate.executeUpdate() != 1) throw new IllegalStateException("Terminal import run was not aged");
+                        manifestUpdate.setObject(1, timestamp);
+                        manifestUpdate.setObject(2, organization);
+                        manifestUpdate.setObject(3, runId);
+                        if (manifestUpdate.executeUpdate() < 1) throw new IllegalStateException("Preview manifest was not aged");
+                    }
+                }
+                try (var statement = connection.createStatement()) {
+                    statement.execute("SET CONSTRAINTS ALL IMMEDIATE");
+                    statement.execute("ALTER TABLE stockrescue.data_import_run ENABLE TRIGGER data_import_run_guard");
+                    statement.execute("ALTER TABLE stockrescue.data_import_preview_manifest "
+                            + "ENABLE TRIGGER data_import_preview_manifest_immutable");
+                }
+                connection.commit();
+            } catch (Exception failure) {
+                connection.rollback();
+                throw failure;
+            }
+        }
+    }
+
     @Test
     void uploadChecksAuthorizationAndActualBytesEvenWithoutContentLength() throws Exception {
         var anonymous = new Browser();
@@ -2423,6 +2681,9 @@ class DataImportHttpTest extends InfrastructureTestBase {
     }
 
     private record ClockReading(Instant instant, long nanoTime) { }
+    private record PreviewPayloadStats(int rows, int retained, long bytes, int proofRows) {
+        private PreviewPayloadStats(int rows, int retained, long bytes) { this(rows, retained, bytes, 0); }
+    }
     private record PreparedRun(UUID runId, UUID sourceId) { }
     private record CapacityLot(String sku, String lotCode, String manufacturerKey) { }
     private record PreparedOpeningRun(UUID runId, String previewSha256) { }

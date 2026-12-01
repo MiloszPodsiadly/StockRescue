@@ -29,13 +29,13 @@ public enum ImportTemplate {
             required("store", Kind.IDENTIFIER), required("sku", Kind.SKU), required("lot", Kind.IDENTIFIER),
             optional("manufacturer_identity_key", Kind.TEXT), required("storage_location", Kind.IDENTIFIER),
             required("quantity", Kind.QUANTITY_EA),
-            required("as_of_date", Kind.DATE), required("source_reference", Kind.TEXT))),
+            required("as_of_date", Kind.DATE), required("source_reference", Kind.TEXT, 200))),
     DAILY_SALES(List.of(
             required("store", Kind.IDENTIFIER), required("sku", Kind.SKU), required("local_date", Kind.DATE),
-            required("sold_quantity", Kind.QUANTITY_EA), required("source_reference", Kind.TEXT))),
+            required("sold_quantity", Kind.QUANTITY_EA), required("source_reference", Kind.TEXT, 256))),
     AVAILABILITY(List.of(
             required("store", Kind.IDENTIFIER), required("sku", Kind.SKU), required("local_date", Kind.DATE),
-            required("in_stock_flag", Kind.BOOLEAN), required("source_reference", Kind.TEXT)));
+            required("in_stock_flag", Kind.BOOLEAN), required("source_reference", Kind.TEXT, 256)));
 
     public enum Kind {
         IDENTIFIER, STORE_CODE, TEXT, TIME_ZONE, COUNTRY_CODE, SKU, UNIT, DATE_MARKING_TYPE,
@@ -43,7 +43,7 @@ public enum ImportTemplate {
         BOOLEAN, QUANTITY_EA, DATE
     }
 
-    public record Field(String key, Kind kind, boolean required) { }
+    public record Field(String key, Kind kind, boolean required, int maximumLength) { }
 
     private final List<Field> fields;
 
@@ -55,6 +55,24 @@ public enum ImportTemplate {
     public List<String> optionalFields() { return fields.stream().filter(field -> !field.required()).map(Field::key).toList(); }
     public Field field(String key) { return fields.stream().filter(field -> field.key().equals(key)).findFirst().orElse(null); }
 
-    private static Field required(String key, Kind kind) { return new Field(key, kind, true); }
-    private static Field optional(String key, Kind kind) { return new Field(key, kind, false); }
+    private static Field required(String key, Kind kind) { return new Field(key, kind, true, defaultMaximumLength(key)); }
+    private static Field required(String key, Kind kind, int maximumLength) {
+        return new Field(key, kind, true, maximumLength);
+    }
+    private static Field optional(String key, Kind kind) { return new Field(key, kind, false, defaultMaximumLength(key)); }
+
+    private static int defaultMaximumLength(String field) {
+        return switch (field) {
+            case "name", "supplier_name" -> 160;
+            case "classification_reason" -> 500;
+            case "sku" -> 64;
+            case "gtin" -> 14;
+            case "country_code" -> 2;
+            case "manufacturer_lot", "manufacturer_source", "manufacturer_reference", "date_source", "date_reference",
+                    "provenance", "supplier_reference", "source_evidence_reference", "source_reference" -> 256;
+            case "manufacturer_identity_key" -> 200;
+            case "store", "lot", "storage_location", "external_store_id" -> 256;
+            default -> 4096;
+        };
+    }
 }

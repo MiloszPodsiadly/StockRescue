@@ -78,7 +78,13 @@ public class ImportRunRepository {
                     delimiter,version,warning_count,blocking_count,created_at,updated_at,failure_code,
                     EXISTS (SELECT 1 FROM stockrescue.data_import_preview_confirmation c
                         WHERE c.org_id=data_import_run.org_id AND c.run_id=data_import_run.id
-                            AND c.preview_digest=data_import_run.preview_digest) AS preview_confirmed
+                            AND c.preview_digest=data_import_run.preview_digest) AS preview_confirmed,
+                    EXISTS (SELECT 1 FROM stockrescue.audit_entry v
+                        WHERE v.org_id=data_import_run.org_id AND v.resource_type='data-import-run'
+                            AND v.resource_id=data_import_run.id AND v.action='IMPORT_VALIDATION_COMPLETED'
+                            AND v.changes->>'validationRevision'=data_import_run.validation_revision::text
+                            AND v.changes->>'mappingRevision'=data_import_run.mapping_revision::text)
+                        AS validation_completed_for_current_mapping
                 FROM stockrescue.data_import_run WHERE org_id=:org AND id=:id
                 """)
                 .param("org", organizationId).param("id", runId)
@@ -92,7 +98,8 @@ public class ImportRunRepository {
                         row.getInt("source_record_count"), row.getString("headers_json"),
                         row.getString("delimiter"), row.getLong("version"), row.getInt("warning_count"), row.getInt("blocking_count"),
                         row.getTimestamp("created_at").toInstant(),
-                        row.getTimestamp("updated_at").toInstant(), row.getString("failure_code"), row.getBoolean("preview_confirmed")))
+                        row.getTimestamp("updated_at").toInstant(), row.getString("failure_code"), row.getBoolean("preview_confirmed"),
+                        row.getBoolean("validation_completed_for_current_mapping")))
                 .optional();
     }
 
@@ -249,7 +256,7 @@ public class ImportRunRepository {
             UUID reconciliationRunId, UUID duplicateOfRunId, byte[] duplicateSemanticSha256,
             int sourceRecordCount, String headersJson, String delimiter, long version,
             int warningCount, int blockingCount, java.time.Instant createdAt, java.time.Instant updatedAt, String failureCode,
-            boolean previewConfirmed) {
+            boolean previewConfirmed, boolean validationCompletedForCurrentMapping) {
         public RunDetail {
             previewDigest = previewDigest == null ? null : previewDigest.clone();
             duplicateSemanticSha256 = duplicateSemanticSha256 == null ? null : duplicateSemanticSha256.clone();

@@ -173,6 +173,10 @@ the exact current preview and acknowledged warnings.
 Successful activations claim a tenant/source/dataset/store-scoped semantic
 fingerprint. Equivalent runs retain a durable `DUPLICATE` link to the original
 outcome and do not create another business write or activation event.
+Detailed preview resolution payload is reclaimable after 365 days from the later
+of preview creation and terminal transition; manifests, per-row hashes, approvals,
+outcomes and business evidence remain durable. A retained row digest can verify a
+supplied original resolution but cannot reconstruct compacted detail.
 
 Store, product and lot activation uses the owning domain services in one database
 transaction, with immutable source-to-canonical bindings, provenance, audit and

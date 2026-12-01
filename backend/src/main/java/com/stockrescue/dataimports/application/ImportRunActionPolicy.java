@@ -64,7 +64,7 @@ public class ImportRunActionPolicy {
         var result = new ArrayList<Action>();
         result.add(Action.READ_RUN);
         if (file.retained() && canPrepare) result.add(Action.READ_RAW_ROWS);
-        result.add(Action.READ_MAPPING);
+        if (detail.mappingRevision() > 0) result.add(Action.READ_MAPPING);
         if (hasCompletedValidation(detail)) {
             result.add(Action.READ_ISSUES);
             result.add(Action.DOWNLOAD_ISSUE_REPORT);
@@ -75,10 +75,13 @@ public class ImportRunActionPolicy {
         ImportProcessingRepository.OpeningManifest count = null;
         ImportProcessingRepository.CutoverApproval approval = null;
         boolean exactPreview = false;
-        if (detail.previewDigest() != null) {
+        if (detail.status().exposesCurrentPreview() && detail.previewDigest() != null) {
             manifest = processing.preview(organization, runId, detail.previewDigest()).orElse(null);
             exactPreview = manifest != null && manifest.mappingRevision() == detail.mappingRevision()
                     && manifest.validationRevision() == detail.validationRevision();
+            if (exactPreview) {
+                exactPreview = processing.previewPayloadRetained(organization, runId, manifest.id(), manifest.recordCount());
+            }
             if (exactPreview) {
                 result.add(Action.READ_PREVIEW);
                 confirmation = processing.confirmation(organization, runId, manifest.id()).orElse(null);
@@ -118,7 +121,8 @@ public class ImportRunActionPolicy {
                     && count.mappingRevision() == (manifest == null ? -1 : manifest.mappingRevision())
                     && MessageDigest.isEqual(count.previewDigest(), detail.previewDigest())
                     && MessageDigest.isEqual(approval.previewDigest(), detail.previewDigest())
-                    && MessageDigest.isEqual(approval.scopeDigest(), count.scopeDigest());
+                    && MessageDigest.isEqual(approval.scopeDigest(), count.scopeDigest())
+                    && approval.userId().equals(actor);
         boolean activationPermission = detail.dataset() == ImportDataset.OPENING_STOCK ? canApprove : canPrepare;
         if (activationPermission && exactPreview && currentConfirmation && withinCapacity && hasValidOpeningApproval
                 && detail.status() == ImportRunStatus.READY_TO_COMMIT) result.add(Action.ACTIVATE);
@@ -170,13 +174,8 @@ public class ImportRunActionPolicy {
     }
 
     private static boolean hasCompletedValidation(ImportRunRepository.RunDetail run) {
-        return run.validationRevision() > 0 && (run.status() == ImportRunStatus.VALIDATED
-                || run.status() == ImportRunStatus.VALIDATED_WITH_WARNINGS || run.status() == ImportRunStatus.PREVIEWED
-                || run.status() == ImportRunStatus.READY_TO_COMMIT || run.status() == ImportRunStatus.COMMITTING
-                || run.status() == ImportRunStatus.COMMITTED || run.status() == ImportRunStatus.RECONCILED
-                || run.status() == ImportRunStatus.DUPLICATE
-                || run.status() == ImportRunStatus.FAILED_RECOVERABLE || run.status() == ImportRunStatus.FAILED_TERMINAL
-                || run.status() == ImportRunStatus.ABORTED);
+        return run.status().hasCompletedValidation(run.validationRevision(), run.retryStatus(),
+                run.previewDigest() != null, run.validationCompletedForCurrentMapping());
     }
 
     private static boolean isStoreScoped(ImportDataset dataset) {

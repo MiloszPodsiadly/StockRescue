@@ -155,10 +155,11 @@ def main():
     environment_file = working / f"{project}.env"
     postgres_admin_password = uuid4().hex
     database_password = uuid4().hex
+    retention_delay = "DATA_IMPORT_RETENTION_DELAY=1s\n" if arguments.data_import_backup_restore else ""
     write_private_environment_file(
         environment_file,
         f"POSTGRES_ADMIN_PASSWORD={postgres_admin_password}\n"
-        f"DATABASE_PASSWORD={database_password}\nWEB_PORT={arguments.port}\n",
+        f"DATABASE_PASSWORD={database_password}\nWEB_PORT={arguments.port}\n{retention_delay}",
     )
     compose = ["docker", "compose", "--env-file", str(environment_file), "-p", project]
     base_url = f"http://127.0.0.1:{arguments.port}"
@@ -309,9 +310,26 @@ def main():
                 'opening_preview_manifests',(SELECT count(*) FROM stockrescue.data_import_preview_manifest p
                     JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
                 'preview_manifest_fingerprint',(SELECT md5(coalesce(string_agg(
-                    encode(p.preview_digest,'hex') || ':' || encode(p.normalized_sha256,'hex'),
+                    encode(p.preview_digest,'hex') || ':' || encode(p.normalized_sha256,'hex') || ':' ||
+                    coalesce(p.manifest->>'resolutionEvidenceSha256',''),
                     '|' ORDER BY p.id),'')) FROM stockrescue.data_import_preview_manifest p
                     JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'opening_preview_rows',(SELECT count(*) FROM stockrescue.data_import_preview_row p
+                    JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'opening_preview_payload_rows_retained',(SELECT count(*) FROM stockrescue.data_import_preview_row p
+                    JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id WHERE p.resolution IS NOT NULL),
+                'opening_preview_proof_fingerprint',(SELECT md5(coalesce(string_agg(
+                    p.record_number::text || ':' || encode(p.canonical_sha256,'hex') || ':' ||
+                    encode(p.logical_identity_sha256,'hex') || ':' || p.plan_action || ':' ||
+                    encode(p.resolution_sha256,'hex'), '|' ORDER BY p.record_number),''))
+                    FROM stockrescue.data_import_preview_row p JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'preview_usage',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u
+                    JOIN opening_run r ON r.org_id=u.org_id),
+                'evidence_usage',(SELECT u.evidence_bytes FROM stockrescue.data_import_storage_usage u
+                    JOIN opening_run r ON r.org_id=u.org_id),
+                'preview_purge_receipts',(SELECT count(*) FROM stockrescue.audit_entry a
+                    JOIN opening_run r ON r.org_id=a.org_id WHERE a.resource_type='data-import-preview-retention'
+                    AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'),
                 'opening_manifests',(SELECT count(*) FROM stockrescue.data_import_manifest m
                     JOIN opening_run r ON r.org_id=m.org_id AND r.id=m.run_id),
                 'opening_manifest_fingerprint',(SELECT md5(coalesce(string_agg(
@@ -415,6 +433,86 @@ def main():
             ]).decode("utf-8", errors="strict").strip()
             return json.loads(output)
 
+        payload_before = postgres("pre-compaction payload accounting", [
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-A", "-t", "-c",
+            "WITH target AS (SELECT org_id,id FROM stockrescue.data_import_run "
+            "WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED' "
+            "ORDER BY updated_at DESC,id DESC LIMIT 1) "
+            "SELECT json_build_object('payloadBytes',(SELECT coalesce(sum(octet_length(p.resolution::text)),0) "
+            "FROM stockrescue.data_import_preview_row p JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id), "
+            "'previewBytes',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u "
+            "JOIN target r ON r.org_id=u.org_id))"
+        ]).decode("utf-8", errors="strict").strip()
+        payload_before = json.loads(payload_before)
+        require(payload_before["payloadBytes"] > 0, "Complete-store workflow did not retain preview payload")
+        postgres("age terminal preview for the retention smoke", [
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-c", """
+                BEGIN;
+                CREATE TEMP TABLE selected_preview_run ON COMMIT DROP AS
+                    SELECT org_id,id,clock_timestamp()-INTERVAL '366 days' AS aged_at
+                    FROM stockrescue.data_import_run
+                    WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED'
+                    ORDER BY updated_at DESC,id DESC LIMIT 1;
+                ALTER TABLE stockrescue.data_import_run DISABLE TRIGGER data_import_run_guard;
+                ALTER TABLE stockrescue.data_import_preview_manifest
+                    DISABLE TRIGGER data_import_preview_manifest_immutable;
+                UPDATE stockrescue.data_import_run r SET created_at=t.aged_at,updated_at=t.aged_at
+                    FROM selected_preview_run t WHERE r.org_id=t.org_id AND r.id=t.id;
+                UPDATE stockrescue.data_import_preview_manifest m SET created_at=t.aged_at
+                    FROM selected_preview_run t WHERE m.org_id=t.org_id AND m.run_id=t.id;
+                SET CONSTRAINTS ALL IMMEDIATE;
+                ALTER TABLE stockrescue.data_import_run ENABLE TRIGGER data_import_run_guard;
+                ALTER TABLE stockrescue.data_import_preview_manifest
+                    ENABLE TRIGGER data_import_preview_manifest_immutable;
+                COMMIT;
+            """,
+        ], timeout=30)
+        compaction_deadline = time.monotonic() + 30
+        compacted = None
+        while time.monotonic() < compaction_deadline:
+            output = postgres("preview compaction status", [
+                "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-A", "-t", "-c",
+                "WITH target AS (SELECT org_id,id FROM stockrescue.data_import_run "
+                "WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED' "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1) "
+                "SELECT json_build_object('remaining',(SELECT count(*) FROM stockrescue.data_import_preview_row p "
+                "JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id WHERE p.resolution IS NOT NULL), "
+                "'rows',(SELECT count(*) FROM stockrescue.data_import_preview_row p "
+                "JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id), "
+                "'previewBytes',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u "
+                "JOIN target r ON r.org_id=u.org_id), "
+                "'receipts',(SELECT count(*) FROM stockrescue.audit_entry a JOIN target r ON r.org_id=a.org_id "
+                "WHERE a.resource_type='data-import-preview-retention' AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'))"
+            ]).decode("utf-8", errors="strict").strip()
+            compacted = json.loads(output)
+            if compacted["rows"] > 0 and compacted["remaining"] == 0 and compacted["receipts"] == 1:
+                break
+            time.sleep(0.5)
+        require(compacted is not None and compacted["rows"] > 0 and compacted["remaining"] == 0
+                and compacted["receipts"] == 1,
+                "Retention scheduler did not compact the aged terminal preview and write its receipt")
+        require(compacted["previewBytes"] == payload_before["previewBytes"] - payload_before["payloadBytes"],
+                "Preview quota did not decrease by the exact compacted payload bytes")
+        run("restart", "backend", timeout=60)
+        wait_for("/api/health/integration", 200, seconds=60)
+        time.sleep(2)
+        repeated = postgres("post-restart preview compaction status", [
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-A", "-t", "-c",
+            "WITH target AS (SELECT org_id,id FROM stockrescue.data_import_run "
+            "WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED' "
+            "ORDER BY updated_at DESC,id DESC LIMIT 1) "
+            "SELECT json_build_object('remaining',(SELECT count(*) FROM stockrescue.data_import_preview_row p "
+            "JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id WHERE p.resolution IS NOT NULL), "
+            "'previewBytes',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u "
+            "JOIN target r ON r.org_id=u.org_id), "
+            "'receipts',(SELECT count(*) FROM stockrescue.audit_entry a JOIN target r ON r.org_id=a.org_id "
+            "WHERE a.resource_type='data-import-preview-retention' AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'))"
+        ]).decode("utf-8", errors="strict").strip()
+        repeated = json.loads(repeated)
+        require(repeated["remaining"] == 0 and repeated["previewBytes"] == compacted["previewBytes"]
+                and repeated["receipts"] == compacted["receipts"],
+                "A backend restart changed compacted proof, quota accounting or purge receipts")
+
         started = time.monotonic()
         run("stop", "backend", timeout=60)
         dump = postgres("dump", [
@@ -427,6 +525,9 @@ def main():
             and source["files"] >= 2 and source["files"] == source["retained_files"]
             and source["staging_rows"] > 0 and source["product_source_identities"] > 0
             and source["product_provenance_rows"] > 0 and source["opening_preview_manifests"] > 0
+            and source["opening_preview_rows"] > 0 and source["opening_preview_payload_rows_retained"] == 0
+            and source["opening_preview_proof_fingerprint"] and source["preview_purge_receipts"] == 1
+            and source["preview_usage"] == compacted["previewBytes"] and source["evidence_usage"] > 0
             and source["opening_manifests"] == 1 and source["opening_approvals"] == 1
             and source["activation_outcomes"] == 1 and source["cutover_activations"] == 1
             and source["import_outbox_events"] == 1 and source["import_outbox_deliveries"] == 1
@@ -452,7 +553,7 @@ def main():
             if database_created:
                 postgres("drop restore database", ["dropdb", "--if-exists", "-U", "stockrescue_admin", restore_database])
         print(
-            "PASS: local PostgreSQL custom backup/restore preserved raw bytes, staged rows, source provenance, "
+            "PASS: retention reclaimed preview quota; restart and PostgreSQL custom backup/restore preserved raw bytes, staged rows, "
             f"opening manifest, ledger, outbox and reconciliation; dump={len(dump)} bytes, "
             f"staged_rows={source['staging_rows']}, movement_lines={source['stock_movement_lines']}, "
             f"elapsed={time.monotonic() - started:.2f}s",

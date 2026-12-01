@@ -3,6 +3,9 @@ package com.stockrescue.dataimports.persistence;
 import java.util.UUID;
 import java.time.Duration;
 import java.time.Instant;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -274,6 +277,164 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
                 .param("org", fixture.org).query(Boolean.class).single()).isTrue();
     }
 
+    @Test
+    void terminalPreviewCompactionReleasesOnlyPayloadAndPreservesVerifiableProof() throws Exception {
+        var fixture = new Fixture();
+        var ready = prepareReadyRun(fixture, true);
+        UUID runId = ready.run().id();
+        UUID previewId = jdbc.sql("SELECT id FROM stockrescue.data_import_preview_manifest WHERE org_id=:org AND run_id=:run")
+                .param("org", fixture.org).param("run", runId).query(UUID.class).single();
+        assertThatThrownBy(() -> jdbc.sql("UPDATE stockrescue.data_import_preview_row SET resolution=NULL "
+                + "WHERE org_id=:org AND run_id=:run")
+                .param("org", fixture.org).param("run", runId).update()).isInstanceOf(DataAccessException.class);
+
+        var committing = prepareCommittingRun(new Fixture());
+        var recoverableReady = prepareReadyRun(new Fixture());
+        runs.transition(recoverableReady.run().recoverableFailure(), recoverableReady.run().version());
+        assertThat(previewPayloadRetained(committing.run().organizationId(), committing.run().id())).isTrue();
+        assertThat(previewPayloadRetained(recoverableReady.run().organizationId(), recoverableReady.run().id())).isTrue();
+
+        runs.transition(ready.run().abort(), ready.run().version());
+        Instant agedAt = Instant.now().minus(Duration.ofDays(366));
+        ageRun(fixture.org, runId, agedAt);
+        long payloadBytes = jdbc.sql("SELECT sum(octet_length(resolution::text)) FROM stockrescue.data_import_preview_row "
+                + "WHERE org_id=:org AND run_id=:run")
+                .param("org", fixture.org).param("run", runId).query(Long.class).single();
+        long evidenceUsage = storageUsage(fixture.org, "evidence_bytes");
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(payloadBytes).isPositive();
+        assertThat(evidenceUsage).isPositive();
+
+        Instant eligibleAt = agedAt.plus(Duration.ofDays(365));
+        assertThatThrownBy(() -> jdbc.sql("UPDATE stockrescue.data_import_preview_row SET resolution=NULL "
+                + "WHERE org_id=:org AND run_id=:run")
+                .param("org", fixture.org).param("run", runId).update())
+                .isInstanceOf(DataAccessException.class);
+        assertThat(previewPayloadRetained(fixture.org, runId)).isTrue();
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(payloadBytes);
+
+        retentionService.runCycle(eligibleAt.minusMillis(1));
+        assertThat(previewPayloadRetained(fixture.org, runId)).isTrue();
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> {
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("parallel purge start timed out");
+                return retentionService.runCycle(eligibleAt);
+            });
+            var second = executor.submit(() -> {
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("parallel purge start timed out");
+                return retentionService.runCycle(eligibleAt);
+            });
+            start.countDown();
+            assertThat(first.get(30, TimeUnit.SECONDS) + second.get(30, TimeUnit.SECONDS)).isGreaterThanOrEqualTo(1);
+        }
+        assertThat(previewPayloadRetained(fixture.org, runId)).isFalse();
+        assertThat(previewRowCount(fixture.org, runId)).isEqualTo(1);
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isZero();
+        assertThat(storageUsage(fixture.org, "evidence_bytes")).isEqualTo(evidenceUsage);
+
+        var proof = jdbc.sql("SELECT canonical_sha256,logical_identity_sha256,resolution_sha256,plan_action "
+                + "FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id=:run AND preview_id=:preview")
+                .param("org", fixture.org).param("run", runId).param("preview", previewId)
+                .query((row, index) -> java.util.List.of(hex(row.getBytes("canonical_sha256")),
+                        hex(row.getBytes("logical_identity_sha256")), hex(row.getBytes("resolution_sha256")),
+                        row.getString("plan_action"))).single();
+        assertThat(proof.get(0)).isEqualTo(hex(HASH));
+        assertThat(proof.get(1)).isEqualTo(hex(HASH));
+        assertThat(proof.get(3)).isEqualTo("CREATE");
+        byte[] retainedProofDigest = framedSha256(proof.get(0) + ":CREATE:" + proof.get(2));
+        assertThat(jdbc.sql("SELECT manifest->>'resolutionEvidenceSha256' FROM stockrescue.data_import_preview_manifest "
+                + "WHERE org_id=:org AND run_id=:run AND id=:preview")
+                .param("org", fixture.org).param("run", runId).param("preview", previewId).query(String.class).single())
+                .isEqualTo(hex(retainedProofDigest));
+        assertThatThrownBy(() -> jdbc.sql("UPDATE stockrescue.data_import_preview_row SET resolution_sha256=:hash "
+                + "WHERE org_id=:org AND run_id=:run")
+                .param("hash", new byte[32]).param("org", fixture.org).param("run", runId).update())
+                .isInstanceOf(DataAccessException.class);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED' "
+                + "AND changes->>'rows'='1' AND changes->>'payloadBytes'=:bytes")
+                .param("org", fixture.org).param("bytes", Long.toString(payloadBytes)).query(Long.class).single()).isEqualTo(1);
+        long purgeReceipts = jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single();
+        retentionService.runCycle(eligibleAt.plusSeconds(1));
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single()).isEqualTo(purgeReceipts);
+
+        var replacement = prepareReadyRun(fixture);
+        assertThat(replacement.run().status().name()).isEqualTo("READY_TO_COMMIT");
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isPositive();
+    }
+
+    @Test
+    void previewPayloadPurgeRollsBackWhenItsAuditReceiptFails() throws Exception {
+        var fixture = new Fixture();
+        var ready = prepareReadyRun(fixture);
+        runs.transition(ready.run().abort(), ready.run().version());
+        Instant agedAt = Instant.now().minus(Duration.ofDays(366));
+        ageRun(fixture.org, ready.run().id(), agedAt);
+        long payloadBytes = storageUsage(fixture.org, "preview_bytes");
+        Instant eligibleAt = agedAt.plus(Duration.ofDays(365));
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String functionName = "test_reject_preview_purge_" + suffix;
+        String triggerName = "test_reject_preview_purge_" + suffix;
+        try (var connection = java.sql.DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword()); var statement = connection.createStatement()) {
+            statement.execute("CREATE FUNCTION stockrescue." + functionName + "() RETURNS trigger "
+                    + "LANGUAGE plpgsql SET search_path=pg_catalog AS $$ BEGIN "
+                    + "IF NEW.action='IMPORT_PREVIEW_PAYLOAD_PURGED' THEN "
+                    + "RAISE EXCEPTION 'injected preview purge audit failure' USING ERRCODE='23514'; "
+                    + "END IF; RETURN NEW; END $$");
+            statement.execute("CREATE TRIGGER " + triggerName
+                    + " BEFORE INSERT ON stockrescue.audit_entry FOR EACH ROW "
+                    + "EXECUTE FUNCTION stockrescue." + functionName + "()");
+        }
+        try {
+            assertThatThrownBy(() -> retentionService.runCycle(eligibleAt)).isInstanceOf(RuntimeException.class);
+        } finally {
+            try (var connection = java.sql.DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                    POSTGRES.getUsername(), POSTGRES.getPassword()); var statement = connection.createStatement()) {
+                statement.execute("DROP TRIGGER IF EXISTS " + triggerName + " ON stockrescue.audit_entry");
+                statement.execute("DROP FUNCTION IF EXISTS stockrescue." + functionName + "()");
+            }
+        }
+        assertThat(previewPayloadRetained(fixture.org, ready.run().id())).isTrue();
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(payloadBytes);
+        assertThat(jdbc.sql("SELECT count(*) FROM stockrescue.audit_entry WHERE org_id=:org "
+                + "AND resource_type='data-import-preview-retention' AND action='IMPORT_PREVIEW_PAYLOAD_PURGED'")
+                .param("org", fixture.org).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void concurrentActivationStartDoesNotLoseItsCurrentPreviewToRetention() throws Exception {
+        var fixture = new Fixture();
+        var ready = prepareReadyRun(fixture);
+        Instant agedAt = Instant.now().minus(Duration.ofDays(366));
+        ageRun(fixture.org, ready.run().id(), agedAt);
+        Instant cutoff = agedAt.plus(Duration.ofDays(365));
+        long payloadBytes = storageUsage(fixture.org, "preview_bytes");
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var activationStart = executor.submit(() -> {
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("activation start timed out");
+                runs.transition(ready.run().committing(HASH), ready.run().version());
+                return true;
+            });
+            var compaction = executor.submit(() -> {
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("retention start timed out");
+                return retention.purgeExpiredPreviewPayload(cutoff, 5_000);
+            });
+            start.countDown();
+            assertThat(activationStart.get(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(compaction.get(30, TimeUnit.SECONDS)).isEmpty();
+        }
+        assertThat(runStatus(fixture.org, ready.run().id())).isEqualTo("COMMITTING");
+        assertThat(previewPayloadRetained(fixture.org, ready.run().id())).isTrue();
+        assertThat(storageUsage(fixture.org, "preview_bytes")).isEqualTo(payloadBytes);
+    }
+
     private long stagedRawValueCount(UUID organization, UUID run) {
         return jdbc.sql("SELECT count(*) FROM stockrescue.data_import_staging_row WHERE org_id=:org AND run_id=:run AND raw_values IS NOT NULL")
                 .param("org", organization).param("run", run).query(Long.class).single();
@@ -320,6 +481,15 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
     }
 
     private PreparedImport prepareCommittingRun(Fixture fixture) {
+        var ready = prepareReadyRun(fixture);
+        var committing = ready.run().committing(HASH);
+        runs.transition(committing, ready.run().version());
+        return new PreparedImport(committing, ready.file());
+    }
+
+    private PreparedImport prepareReadyRun(Fixture fixture) { return prepareReadyRun(fixture, false); }
+
+    private PreparedImport prepareReadyRun(Fixture fixture, boolean rejectMismatchedResolutionDigest) {
         var run = ImportRun.uploaded(fixture.org, UUID.randomUUID(), fixture.source, null, ImportDataset.PRODUCTS);
         runs.create(run, fixture.actor, fixture.membership, fixture.audit("data-import-run", run.id(), "IMPORT_RUN_CREATED"));
         var file = UUID.randomUUID();
@@ -349,6 +519,9 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
         var validated = validating.validationCompleted(false);
         runs.transition(validated, validating.version());
         UUID previewId = UUID.randomUUID();
+        byte[] resolutionHash = sha256("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String resolutionEvidenceHash = hex(framedSha256(hex(HASH) + ":CREATE:" + hex(resolutionHash)));
+        String manifestJson = "{\"resolutionEvidenceSha256\":\"" + resolutionEvidenceHash + "\"}";
         UUID previewAudit = fixture.audit("data-import-preview", run.id(), "IMPORT_PREVIEW_CREATED");
         jdbc.sql("""
                 INSERT INTO stockrescue.data_import_preview_manifest(id,org_id,run_id,mapping_revision,
@@ -358,15 +531,26 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
                 VALUES (:id,:org,:run,1,1,1,:digest,:normalized,CAST(:manifest AS jsonb),1,1,0,0,0,
                     :membership,:actor,:audit)
                 """).param("id", previewId).param("org", fixture.org).param("run", run.id())
-                .param("digest", HASH).param("normalized", HASH).param("manifest", "{}")
+                .param("digest", HASH).param("normalized", HASH).param("manifest", manifestJson)
                 .param("membership", fixture.membership).param("actor", fixture.actor).param("audit", previewAudit).update();
+        if (rejectMismatchedResolutionDigest) {
+            assertThatThrownBy(() -> jdbc.sql("""
+                    INSERT INTO stockrescue.data_import_preview_row(org_id,run_id,preview_id,preview_digest,
+                        mapping_revision,validation_revision,file_id,scan_generation,record_number,canonical_sha256,
+                        logical_identity_sha256,plan_action,resolution_sha256,resolution)
+                    VALUES (:org,:run,:preview,:digest,1,1,:file,1,1,:canonical,:identity,'CREATE',:badHash,CAST('{}' AS json))
+                    """).param("org", fixture.org).param("run", run.id()).param("preview", previewId)
+                    .param("digest", HASH).param("file", file).param("canonical", HASH).param("identity", HASH)
+                    .param("badHash", HASH).update()).isInstanceOf(DataAccessException.class);
+        }
         jdbc.sql("""
                 INSERT INTO stockrescue.data_import_preview_row(org_id,run_id,preview_id,preview_digest,
                     mapping_revision,validation_revision,file_id,scan_generation,record_number,canonical_sha256,
-                    logical_identity_sha256,plan_action,resolution)
-                VALUES (:org,:run,:preview,:digest,1,1,:file,1,1,:canonical,:identity,'CREATE',CAST('{}' AS jsonb))
+                    logical_identity_sha256,plan_action,resolution_sha256,resolution)
+                VALUES (:org,:run,:preview,:digest,1,1,:file,1,1,:canonical,:identity,'CREATE',:resolutionHash,CAST('{}' AS json))
                 """).param("org", fixture.org).param("run", run.id()).param("preview", previewId)
-                .param("digest", HASH).param("file", file).param("canonical", HASH).param("identity", HASH).update();
+                .param("digest", HASH).param("file", file).param("canonical", HASH).param("identity", HASH)
+                .param("resolutionHash", resolutionHash).update();
         var previewed = validated.previewed(HASH);
         runs.transition(previewed, validated.version());
         UUID confirmationAudit = fixture.audit("data-import-preview", run.id(), "IMPORT_PREVIEW_CONFIRMED");
@@ -379,9 +563,7 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
                 .param("audit", confirmationAudit).update();
         var ready = previewed.readyToCommit(HASH);
         runs.transition(ready, previewed.version());
-        var committing = ready.committing(HASH);
-        runs.transition(committing, ready.version());
-        return new PreparedImport(run, file);
+        return new PreparedImport(ready, file);
     }
 
     private void claimSourceIdentity(Fixture fixture, PreparedImport prepared, UUID identity, String externalId) {
@@ -403,6 +585,80 @@ class ImportRunPersistenceTest extends InfrastructureTestBase {
     }
 
     private record PreparedImport(ImportRun run, UUID file) { }
+
+    private static byte[] sha256(byte[] value) {
+        try { return MessageDigest.getInstance("SHA-256").digest(value); }
+        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private static byte[] framedSha256(String value) {
+        byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return sha256(ByteBuffer.allocate(Integer.BYTES + bytes.length).putInt(bytes.length).put(bytes).array());
+    }
+
+    private static String hex(byte[] value) { return java.util.HexFormat.of().formatHex(value); }
+
+    private long storageUsage(UUID organization, String column) {
+        if (!java.util.Set.of("preview_bytes", "evidence_bytes").contains(column)) {
+            throw new IllegalArgumentException("Unexpected storage usage column");
+        }
+        return jdbc.sql("SELECT " + column + " FROM stockrescue.data_import_storage_usage WHERE org_id=:org")
+                .param("org", organization).query(Long.class).single();
+    }
+
+    private boolean previewPayloadRetained(UUID organization, UUID run) {
+        return jdbc.sql("SELECT count(*)>0 AND bool_and(resolution IS NOT NULL) "
+                        + "FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id=:run")
+                .param("org", organization).param("run", run).query(Boolean.class).single();
+    }
+
+    private long previewRowCount(UUID organization, UUID run) {
+        return jdbc.sql("SELECT count(*) FROM stockrescue.data_import_preview_row WHERE org_id=:org AND run_id=:run")
+                .param("org", organization).param("run", run).query(Long.class).single();
+    }
+
+    private Instant ageRun(UUID organization, UUID run, Instant ageTo) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            connection.setAutoCommit(false);
+            try {
+                try (var statement = connection.createStatement()) {
+                    statement.execute("ALTER TABLE stockrescue.data_import_run DISABLE TRIGGER data_import_run_guard");
+                    statement.execute("ALTER TABLE stockrescue.data_import_preview_manifest "
+                            + "DISABLE TRIGGER data_import_preview_manifest_immutable");
+                }
+                try (var update = connection.prepareStatement("UPDATE stockrescue.data_import_run "
+                        + "SET created_at=?,updated_at=? WHERE org_id=? AND id=?")) {
+                    var timestamp = ageTo.atOffset(java.time.ZoneOffset.UTC);
+                    update.setObject(1, timestamp);
+                    update.setObject(2, timestamp);
+                    update.setObject(3, organization);
+                    update.setObject(4, run);
+                    update.executeUpdate();
+                }
+                try (var update = connection.prepareStatement("UPDATE stockrescue.data_import_preview_manifest "
+                        + "SET created_at=? WHERE org_id=? AND run_id=?")) {
+                    update.setObject(1, ageTo.atOffset(java.time.ZoneOffset.UTC));
+                    update.setObject(2, organization);
+                    update.setObject(3, run);
+                    update.executeUpdate();
+                }
+                try (var statement = connection.createStatement()) {
+                    statement.execute("SET CONSTRAINTS ALL IMMEDIATE");
+                    statement.execute("ALTER TABLE stockrescue.data_import_run ENABLE TRIGGER data_import_run_guard");
+                    statement.execute("ALTER TABLE stockrescue.data_import_preview_manifest "
+                            + "ENABLE TRIGGER data_import_preview_manifest_immutable");
+                }
+                connection.commit();
+            } catch (Exception failure) {
+                connection.rollback();
+                throw failure;
+            }
+        }
+        return jdbc.sql("SELECT updated_at FROM stockrescue.data_import_run WHERE org_id=:org AND id=:run")
+                .param("org", organization).param("run", run)
+                .query((row, index) -> row.getTimestamp("updated_at").toInstant()).single();
+    }
 
     private final class Fixture {
         private final UUID org = UUID.randomUUID();

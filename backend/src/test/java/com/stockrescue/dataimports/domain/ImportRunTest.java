@@ -3,6 +3,8 @@ package com.stockrescue.dataimports.domain;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -69,6 +71,32 @@ class ImportRunTest {
                 ImportDataset.OPENING_STOCK)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> uploaded.scanned().mapped(1).validating().validationCompleted(false).previewed(new byte[1]))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ImportRunStatus.class)
+    void readLifecycleRequiresCompletedValidationEvidenceForEveryStatus(ImportRunStatus status) {
+        boolean completed = switch (status) {
+            case VALIDATED, VALIDATED_WITH_WARNINGS, PREVIEWED, READY_TO_COMMIT, COMMITTING,
+                    COMMITTED, RECONCILED, DUPLICATE -> true;
+            default -> false;
+        };
+        assertThat(status.hasCompletedValidation(1, null, false, false)).isEqualTo(completed);
+        assertThat(status.hasCompletedValidation(0, null, true, true)).isFalse();
+        assertThat(status.exposesCurrentPreview())
+                .isEqualTo(status == ImportRunStatus.PREVIEWED || status == ImportRunStatus.READY_TO_COMMIT);
+    }
+
+    @Test
+    void recoverableAndAbortedReadLifecycleUsesPersistedValidationEvidence() {
+        assertThat(ImportRunStatus.FAILED_RECOVERABLE.hasCompletedValidation(1, ImportRunStatus.MAPPED,
+                false, false)).isFalse();
+        assertThat(ImportRunStatus.FAILED_RECOVERABLE.hasCompletedValidation(1, ImportRunStatus.READY_TO_COMMIT,
+                true, false)).isTrue();
+        assertThat(ImportRunStatus.DUPLICATE.hasCompletedValidation(1, null, true, false)).isTrue();
+        assertThat(ImportRunStatus.ABORTED.hasCompletedValidation(1, null, false, false)).isFalse();
+        assertThat(ImportRunStatus.ABORTED.hasCompletedValidation(1, null, false, true)).isTrue();
+        assertThat(ImportRunStatus.FAILED_TERMINAL.hasCompletedValidation(1, null, false, false)).isFalse();
     }
 
     private static ImportRun uploaded(ImportDataset dataset) {

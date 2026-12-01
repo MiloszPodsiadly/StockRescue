@@ -15,6 +15,7 @@ public class ImportRetentionRepository {
     private static final int MAX_RUN_BATCH = 100;
     private static final int MAX_FILE_BATCH = 1_000;
     private static final int MAX_STAGING_BATCH = 5_000;
+    private static final int MAX_PREVIEW_PAYLOAD_BATCH = 5_000;
 
     private final JdbcClient jdbc;
 
@@ -92,6 +93,83 @@ public class ImportRetentionRepository {
                 .param("purgedAt", utc(purgedAt), Types.TIMESTAMP_WITH_TIMEZONE).param("limit", limit).update();
     }
 
+    public List<PurgedPreviewPayload> lockExpiredPreviewPayload(Instant terminalBefore, int requestedLimit) {
+        int limit = Math.clamp(requestedLimit, 1, MAX_PREVIEW_PAYLOAD_BATCH);
+        return jdbc.sql("""
+                WITH eligible_runs AS MATERIALIZED (
+                    SELECT r.org_id,r.id,r.updated_at
+                    FROM stockrescue.data_import_run r
+                    WHERE r.updated_at<=:terminalBefore
+                      AND (r.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
+                        OR (r.status='COMMITTED' AND r.dataset_type<>'OPENING_STOCK'))
+                      AND EXISTS (
+                        SELECT 1 FROM stockrescue.data_import_preview_row p
+                        JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+                          AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+                        WHERE p.org_id=r.org_id AND p.run_id=r.id AND p.resolution IS NOT NULL
+                          AND greatest(m.created_at,r.updated_at)<=:terminalBefore)
+                    ORDER BY r.updated_at,r.org_id,r.id
+                    LIMIT 100 FOR UPDATE OF r SKIP LOCKED
+                ), eligible AS MATERIALIZED (
+                    SELECT p.org_id,p.run_id,p.preview_id,p.record_number,
+                        octet_length(p.resolution::text)::bigint AS payload_bytes
+                    FROM eligible_runs r
+                    JOIN stockrescue.data_import_preview_row p ON p.org_id=r.org_id AND p.run_id=r.id
+                    JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+                      AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+                    WHERE p.resolution IS NOT NULL AND greatest(m.created_at,r.updated_at)<=:terminalBefore
+                    ORDER BY greatest(m.created_at,r.updated_at),p.org_id,p.run_id,p.preview_id,p.record_number
+                    LIMIT :limit FOR UPDATE OF p SKIP LOCKED
+                )
+                SELECT org_id,count(*)::integer AS row_count,sum(payload_bytes)::bigint AS payload_bytes
+                FROM eligible GROUP BY org_id ORDER BY org_id
+                """)
+                .param("terminalBefore", utc(terminalBefore), Types.TIMESTAMP_WITH_TIMEZONE).param("limit", limit)
+                .query((row, index) -> new PurgedPreviewPayload(row.getObject("org_id", UUID.class),
+                        row.getInt("row_count"), row.getLong("payload_bytes"))).list();
+    }
+
+    public List<PurgedPreviewPayload> purgeExpiredPreviewPayload(Instant terminalBefore, int requestedLimit) {
+        int limit = Math.clamp(requestedLimit, 1, MAX_PREVIEW_PAYLOAD_BATCH);
+        return jdbc.sql("""
+                WITH eligible_runs AS MATERIALIZED (
+                    SELECT r.org_id,r.id,r.updated_at
+                    FROM stockrescue.data_import_run r
+                    WHERE r.updated_at<=:terminalBefore
+                      AND (r.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
+                        OR (r.status='COMMITTED' AND r.dataset_type<>'OPENING_STOCK'))
+                      AND EXISTS (
+                        SELECT 1 FROM stockrescue.data_import_preview_row p
+                        JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+                          AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+                        WHERE p.org_id=r.org_id AND p.run_id=r.id AND p.resolution IS NOT NULL
+                          AND greatest(m.created_at,r.updated_at)<=:terminalBefore)
+                    ORDER BY r.updated_at,r.org_id,r.id
+                    LIMIT 100 FOR UPDATE OF r SKIP LOCKED
+                ), eligible AS MATERIALIZED (
+                    SELECT p.org_id,p.run_id,p.preview_id,p.record_number,
+                        octet_length(p.resolution::text)::bigint AS payload_bytes
+                    FROM eligible_runs r
+                    JOIN stockrescue.data_import_preview_row p ON p.org_id=r.org_id AND p.run_id=r.id
+                    JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+                      AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+                    WHERE p.resolution IS NOT NULL AND greatest(m.created_at,r.updated_at)<=:terminalBefore
+                    ORDER BY greatest(m.created_at,r.updated_at),p.org_id,p.run_id,p.preview_id,p.record_number
+                    LIMIT :limit FOR UPDATE OF p SKIP LOCKED
+                ), purged AS (
+                    UPDATE stockrescue.data_import_preview_row p SET resolution=NULL
+                    FROM eligible e WHERE p.org_id=e.org_id AND p.run_id=e.run_id AND p.preview_id=e.preview_id
+                      AND p.record_number=e.record_number
+                    RETURNING p.org_id,e.payload_bytes
+                )
+                SELECT org_id,count(*)::integer AS row_count,sum(payload_bytes)::bigint AS payload_bytes
+                FROM purged GROUP BY org_id ORDER BY org_id
+                """)
+                .param("terminalBefore", utc(terminalBefore), Types.TIMESTAMP_WITH_TIMEZONE).param("limit", limit)
+                .query((row, index) -> new PurgedPreviewPayload(row.getObject("org_id", UUID.class),
+                        row.getInt("row_count"), row.getLong("payload_bytes"))).list();
+    }
+
     public Backlog backlog(Instant inactiveBefore, int inactiveDays, Instant fileBefore, Instant stagingBefore) {
         long rows = jdbc.sql("""
                 SELECT
@@ -108,6 +186,13 @@ public class ImportRetentionRepository {
                     + (SELECT count(*) FROM stockrescue.data_import_staging_row s
                        JOIN stockrescue.data_import_run r ON r.org_id=s.org_id AND r.id=s.run_id
                        WHERE s.raw_values IS NOT NULL AND s.staged_at<=:stagingBefore AND r.updated_at<=:stagingBefore
+                         AND (r.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
+                           OR (r.status='COMMITTED' AND r.dataset_type<>'OPENING_STOCK')))
+                    + (SELECT count(*) FROM stockrescue.data_import_preview_row p
+                       JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+                         AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+                       JOIN stockrescue.data_import_run r ON r.org_id=p.org_id AND r.id=p.run_id
+                       WHERE p.resolution IS NOT NULL AND greatest(m.created_at,r.updated_at)<=:stagingBefore
                          AND (r.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
                            OR (r.status='COMMITTED' AND r.dataset_type<>'OPENING_STOCK')))
                 """)
@@ -137,19 +222,33 @@ public class ImportRetentionRepository {
                     WHERE s.raw_values IS NOT NULL AND greatest(s.staged_at,r.updated_at)<=:stagingBefore
                       AND (r.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
                         OR (r.status='COMMITTED' AND r.dataset_type<>'OPENING_STOCK'))
+                    UNION ALL
+                    SELECT greatest(m.created_at,r.updated_at)+INTERVAL '365 days'
+                    FROM stockrescue.data_import_preview_row p
+                    JOIN stockrescue.data_import_preview_manifest m ON m.org_id=p.org_id AND m.run_id=p.run_id
+                      AND m.id=p.preview_id AND m.preview_digest=p.preview_digest
+                    JOIN stockrescue.data_import_run r ON r.org_id=p.org_id AND r.id=p.run_id
+                    WHERE p.resolution IS NOT NULL AND greatest(m.created_at,r.updated_at)<=:stagingBefore
+                      AND (r.status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
+                        OR (r.status='COMMITTED' AND r.dataset_type<>'OPENING_STOCK'))
                 ) eligible
                 """)
                 .param("inactiveBefore", utc(inactiveBefore), Types.TIMESTAMP_WITH_TIMEZONE).param("inactiveDays", inactiveDays)
                 .param("fileBefore", utc(fileBefore), Types.TIMESTAMP_WITH_TIMEZONE)
                 .param("stagingBefore", utc(stagingBefore), Types.TIMESTAMP_WITH_TIMEZONE).query(Long.class).single();
-        return new Backlog(rows, oldestAge);
+        var storage = jdbc.sql("SELECT coalesce(sum(preview_bytes),0)::bigint AS preview_bytes, "
+                        + "coalesce(sum(evidence_bytes),0)::bigint AS evidence_bytes FROM stockrescue.data_import_storage_usage")
+                .query((row, index) -> new long[] {row.getLong("preview_bytes"), row.getLong("evidence_bytes")}).single();
+        return new Backlog(rows, oldestAge, storage[0], storage[1]);
     }
 
     private static OffsetDateTime utc(Instant value) { return value.atOffset(ZoneOffset.UTC); }
 
     public record InactiveRun(UUID organizationId, UUID id, String status, String retryStatus, long version) { }
-    public record BatchResult(int expiredRuns, int purgedFiles, int purgedStagingRows) {
-        public int totalChanges() { return expiredRuns + purgedFiles + purgedStagingRows; }
+    public record PurgedPreviewPayload(UUID organizationId, int rowCount, long payloadBytes) { }
+    public record BatchResult(int expiredRuns, int purgedFiles, int purgedStagingRows, int purgedPreviewRows) {
+        public int totalChanges() { return expiredRuns + purgedFiles + purgedStagingRows + purgedPreviewRows; }
     }
-    public record Backlog(long eligibleRows, long oldestEligibleAgeSeconds) { }
+    public record Backlog(long eligibleRows, long oldestEligibleAgeSeconds, long previewPayloadBytes,
+            long durableEvidenceBytes) { }
 }

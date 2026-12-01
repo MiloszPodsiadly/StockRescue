@@ -3806,12 +3806,15 @@ CREATE TRIGGER transfer_change_projection_no_truncate BEFORE TRUNCATE ON stockre
 
 -- Durable data-import foundation. Source IDs are external identity, never display labels or filenames.
 ALTER TABLE stockrescue.audit_entry ADD CONSTRAINT audit_entry_org_scoped_identity UNIQUE (org_id,id);
+CREATE INDEX audit_entry_data_import_validation_idx ON stockrescue.audit_entry(org_id,resource_id,action)
+    WHERE resource_type='data-import-run' AND action='IMPORT_VALIDATION_COMPLETED';
 
 CREATE TABLE stockrescue.data_import_storage_usage (
     org_id UUID PRIMARY KEY REFERENCES stockrescue.organization(id) ON DELETE RESTRICT,
     raw_bytes BIGINT NOT NULL DEFAULT 0 CHECK (raw_bytes BETWEEN 0 AND 1073741824),
     staged_bytes BIGINT NOT NULL DEFAULT 0 CHECK (staged_bytes BETWEEN 0 AND 2147483648),
     preview_bytes BIGINT NOT NULL DEFAULT 0 CHECK (preview_bytes BETWEEN 0 AND 2147483648),
+    evidence_bytes BIGINT NOT NULL DEFAULT 0 CHECK (evidence_bytes>=0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(updated_at))
 );
 
@@ -4269,9 +4272,9 @@ CREATE FUNCTION stockrescue.account_data_import_preview_manifest() RETURNS TRIGG
 DECLARE preview_delta BIGINT;
 BEGIN
     preview_delta := octet_length(NEW.manifest::text)::bigint+512;
-    UPDATE stockrescue.data_import_storage_usage SET preview_bytes=preview_bytes+preview_delta,updated_at=clock_timestamp()
-        WHERE org_id=NEW.org_id AND preview_bytes+preview_delta<=2147483648;
-    IF NOT FOUND THEN RAISE EXCEPTION 'Organization preview storage quota exceeded' USING ERRCODE='23514'; END IF;
+    UPDATE stockrescue.data_import_storage_usage SET evidence_bytes=evidence_bytes+preview_delta,updated_at=clock_timestamp()
+        WHERE org_id=NEW.org_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Organization import evidence usage is unavailable' USING ERRCODE='23514'; END IF;
     RETURN NULL;
 END;
 $$;
@@ -4291,7 +4294,8 @@ CREATE TABLE stockrescue.data_import_preview_row (
     canonical_sha256 BYTEA NOT NULL CHECK (octet_length(canonical_sha256)=32),
     logical_identity_sha256 BYTEA NOT NULL CHECK (octet_length(logical_identity_sha256)=32),
     plan_action VARCHAR(16) NOT NULL CHECK (plan_action IN ('CREATE','REUSE','OBSERVE','OPENING_BALANCE')),
-    resolution JSONB NOT NULL CHECK (jsonb_typeof(resolution)='object' AND octet_length(resolution::text)<=65536),
+    resolution_sha256 BYTEA NOT NULL CHECK (octet_length(resolution_sha256)=32),
+    resolution JSON CHECK (resolution IS NULL OR (json_typeof(resolution)='object' AND octet_length(resolution::text)<=65536)),
     PRIMARY KEY (org_id,run_id,preview_id,record_number),
     CONSTRAINT data_import_preview_row_logical_unique UNIQUE (org_id,run_id,preview_id,logical_identity_sha256),
     CONSTRAINT data_import_preview_row_manifest_fk FOREIGN KEY
@@ -4306,7 +4310,8 @@ DECLARE run_status TEXT; active_mapping INTEGER; active_validation INTEGER;
 BEGIN
     SELECT status,mapping_revision,validation_revision INTO run_status,active_mapping,active_validation
         FROM stockrescue.data_import_run WHERE org_id=NEW.org_id AND id=NEW.run_id FOR SHARE;
-    IF run_status NOT IN ('VALIDATED','VALIDATED_WITH_WARNINGS') OR active_mapping<>NEW.mapping_revision
+    IF NEW.resolution IS NULL OR NEW.resolution_sha256 IS DISTINCT FROM sha256(convert_to(NEW.resolution::text,'UTF8'))
+        OR run_status NOT IN ('VALIDATED','VALIDATED_WITH_WARNINGS') OR active_mapping<>NEW.mapping_revision
         OR active_validation<>NEW.validation_revision THEN
         RAISE EXCEPTION 'Preview rows must match the current validated import revision' USING ERRCODE='23514';
     END IF;
@@ -4315,20 +4320,44 @@ END;
 $$;
 CREATE TRIGGER data_import_preview_row_insert_guard BEFORE INSERT ON stockrescue.data_import_preview_row
     FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_preview_row();
+CREATE FUNCTION stockrescue.guard_data_import_preview_row_retention() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE run_status TEXT; run_dataset TEXT; run_updated_at TIMESTAMPTZ; manifest_created_at TIMESTAMPTZ;
+BEGIN
+    IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Import preview proof is immutable' USING ERRCODE='23514'; END IF;
+    IF OLD.resolution IS NULL OR NEW.resolution IS NOT NULL
+        OR (to_jsonb(NEW)-'resolution') IS DISTINCT FROM (to_jsonb(OLD)-'resolution') THEN
+        RAISE EXCEPTION 'Only retained preview resolution payload may be compacted' USING ERRCODE='23514';
+    END IF;
+    SELECT r.status,r.dataset_type,r.updated_at,m.created_at
+      INTO run_status,run_dataset,run_updated_at,manifest_created_at
+      FROM stockrescue.data_import_run r
+      JOIN stockrescue.data_import_preview_manifest m ON m.org_id=r.org_id AND m.run_id=r.id
+        AND m.id=OLD.preview_id AND m.preview_digest=OLD.preview_digest
+      WHERE r.org_id=OLD.org_id AND r.id=OLD.run_id;
+    IF NOT FOUND OR NOT (run_status IN ('RECONCILED','DUPLICATE','REJECTED','FAILED_TERMINAL','ABORTED')
+            OR (run_status='COMMITTED' AND run_dataset<>'OPENING_STOCK'))
+        OR greatest(run_updated_at,manifest_created_at)>clock_timestamp()-INTERVAL '365 days' THEN
+        RAISE EXCEPTION 'Preview resolution payload is not eligible for retention' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
 CREATE TRIGGER data_import_preview_row_immutable BEFORE UPDATE OR DELETE ON stockrescue.data_import_preview_row
-    FOR EACH ROW EXECUTE FUNCTION stockrescue.reject_history_mutation();
+    FOR EACH ROW EXECUTE FUNCTION stockrescue.guard_data_import_preview_row_retention();
 CREATE TRIGGER data_import_preview_row_no_truncate BEFORE TRUNCATE ON stockrescue.data_import_preview_row
     FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
 CREATE FUNCTION stockrescue.account_data_import_preview_row_usage() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE usage_row RECORD; used_bytes BIGINT;
 BEGIN
-    FOR usage_row IN SELECT org_id,sum(octet_length(resolution::text)+160)::bigint AS preview_delta FROM new_rows GROUP BY org_id LOOP
+    FOR usage_row IN SELECT org_id,sum(octet_length(resolution::text))::bigint AS preview_delta,
+            count(*)::bigint*160 AS evidence_delta FROM new_rows GROUP BY org_id LOOP
         SELECT preview_bytes INTO used_bytes FROM stockrescue.data_import_storage_usage WHERE org_id=usage_row.org_id FOR UPDATE;
         IF NOT FOUND OR used_bytes+usage_row.preview_delta>2147483648 THEN
             RAISE EXCEPTION 'Organization preview storage quota exceeded' USING ERRCODE='23514';
         END IF;
         UPDATE stockrescue.data_import_storage_usage
-            SET preview_bytes=preview_bytes+usage_row.preview_delta,updated_at=clock_timestamp() WHERE org_id=usage_row.org_id;
+            SET preview_bytes=preview_bytes+usage_row.preview_delta,evidence_bytes=evidence_bytes+usage_row.evidence_delta,
+                updated_at=clock_timestamp() WHERE org_id=usage_row.org_id;
         IF NOT FOUND THEN RAISE EXCEPTION 'Import preview usage is unavailable' USING ERRCODE='23514'; END IF;
     END LOOP;
     RETURN NULL;
@@ -4336,6 +4365,37 @@ END;
 $$;
 CREATE TRIGGER data_import_preview_row_usage AFTER INSERT ON stockrescue.data_import_preview_row
     REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.account_data_import_preview_row_usage();
+CREATE FUNCTION stockrescue.release_data_import_preview_payload_usage() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE usage_row RECORD;
+BEGIN
+    FOR usage_row IN
+        SELECT old_rows.org_id,count(*)::integer AS row_count,
+            sum(octet_length(old_rows.resolution::text))::bigint AS preview_delta
+        FROM old_rows JOIN new_rows USING (org_id,run_id,preview_id,record_number)
+        WHERE old_rows.resolution IS NOT NULL AND new_rows.resolution IS NULL GROUP BY old_rows.org_id
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM stockrescue.audit_entry a
+            WHERE a.org_id=usage_row.org_id AND a.resource_type='data-import-preview-retention'
+                AND a.resource_id=usage_row.org_id AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'
+                AND a.actor_type='SYSTEM' AND a.correlation_id='system-data-import-retention'
+                AND a.occurred_at>=transaction_timestamp()
+                AND a.changes->>'rows'=usage_row.row_count::text
+                AND a.changes->>'payloadBytes'=usage_row.preview_delta::text
+        ) THEN
+            RAISE EXCEPTION 'Preview payload purge requires its matching transactional audit receipt' USING ERRCODE='23514';
+        END IF;
+        UPDATE stockrescue.data_import_storage_usage
+            SET preview_bytes=preview_bytes-usage_row.preview_delta,updated_at=clock_timestamp()
+            WHERE org_id=usage_row.org_id AND preview_bytes>=usage_row.preview_delta;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Import preview usage accounting is inconsistent' USING ERRCODE='23514'; END IF;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER data_import_preview_payload_usage AFTER UPDATE ON stockrescue.data_import_preview_row
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.release_data_import_preview_payload_usage();
 
 CREATE TABLE stockrescue.data_import_preview_confirmation (
     org_id UUID NOT NULL,
@@ -4388,7 +4448,9 @@ CREATE TRIGGER data_import_preview_confirmation_no_truncate BEFORE TRUNCATE ON s
     FOR EACH STATEMENT EXECUTE FUNCTION stockrescue.reject_history_mutation();
 
 COMMENT ON TABLE stockrescue.data_import_preview_manifest IS 'Immutable tenant-scoped dry-run manifest; it contains hashes, resolved references, counts and safe planned effects, never raw CSV values.';
-COMMENT ON TABLE stockrescue.data_import_preview_row IS 'Immutable per-row dry-run resolution bound to one preview digest; it cannot mutate canonical business data.';
+COMMENT ON TABLE stockrescue.data_import_preview_row IS 'Immutable per-row hashes, planned action and resolution digest bound to one preview; only aged terminal resolution payload can be nulled.';
+COMMENT ON COLUMN stockrescue.data_import_storage_usage.preview_bytes IS 'Bounded logical bytes for retained detailed preview resolution payload; released atomically on eligible compaction.';
+COMMENT ON COLUMN stockrescue.data_import_storage_usage.evidence_bytes IS 'Aggregate logical bytes for durable preview manifests and per-row proof; monitored separately and never used as a reclaimable quota.';
 COMMENT ON TABLE stockrescue.data_import_preview_confirmation IS 'Immutable actor confirmation of one exact current preview fingerprint; opening cutover still requires its separate approval.';
 
 CREATE TABLE stockrescue.data_import_source_identity (
@@ -5354,10 +5416,11 @@ CREATE CONSTRAINT TRIGGER data_import_opening_manifest_required AFTER INSERT OR 
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stockrescue.assert_data_import_preview();
 
 CREATE FUNCTION stockrescue.assert_data_import_preview_rows() RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE expected_rows INTEGER; actual_rows BIGINT;
+DECLARE expected_rows INTEGER; actual_rows BIGINT; expected_evidence BYTEA; actual_evidence BYTEA;
 BEGIN
     IF NEW.status='PREVIEWED' THEN
-        SELECT m.record_count INTO expected_rows FROM stockrescue.data_import_preview_manifest m
+        SELECT m.record_count,decode(m.manifest->>'resolutionEvidenceSha256','hex')
+            INTO expected_rows,expected_evidence FROM stockrescue.data_import_preview_manifest m
             WHERE m.org_id=NEW.org_id AND m.run_id=NEW.id AND m.preview_digest=NEW.preview_digest
                 AND m.mapping_revision=NEW.mapping_revision AND m.validation_revision=NEW.validation_revision;
         SELECT count(*) INTO actual_rows FROM stockrescue.data_import_preview_row p
@@ -5365,6 +5428,17 @@ BEGIN
                 AND p.mapping_revision=NEW.mapping_revision AND p.validation_revision=NEW.validation_revision;
         IF expected_rows IS NULL OR actual_rows<>expected_rows THEN
             RAISE EXCEPTION 'A preview must contain every validated source row' USING ERRCODE='23514';
+        END IF;
+        SELECT sha256(decode(string_agg(
+                    lpad(to_hex(octet_length(convert_to(evidence_item,'UTF8'))),8,'0')||
+                    encode(convert_to(evidence_item,'UTF8'),'hex'), '' ORDER BY evidence_item COLLATE "C"), 'hex'))
+            INTO actual_evidence FROM stockrescue.data_import_preview_row p
+            CROSS JOIN LATERAL (SELECT encode(p.canonical_sha256,'hex')||':'||p.plan_action||':'||
+                    encode(p.resolution_sha256,'hex') AS evidence_item) evidence
+            WHERE p.org_id=NEW.org_id AND p.run_id=NEW.id AND p.preview_digest=NEW.preview_digest
+                AND p.mapping_revision=NEW.mapping_revision AND p.validation_revision=NEW.validation_revision;
+        IF expected_evidence IS NULL OR actual_evidence IS DISTINCT FROM expected_evidence THEN
+            RAISE EXCEPTION 'Preview resolution proof does not match its immutable manifest digest' USING ERRCODE='23514';
         END IF;
     END IF;
     RETURN NULL;

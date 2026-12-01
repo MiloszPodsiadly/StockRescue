@@ -45,7 +45,7 @@ final class ImportRowCanonicalizer {
                 if (field.required()) issues.add(error(field.key(), "FIELD_REQUIRED", "A required mapped value is empty."));
                 continue;
             }
-            if (value.length() > maximumLength(field.key()) || value.codePoints().anyMatch(Character::isISOControl)) {
+            if (value.length() > field.maximumLength() || value.codePoints().anyMatch(Character::isISOControl)) {
                 issues.add(error(field.key(), "FIELD_INVALID", "The mapped value has an invalid length or contains control characters."));
                 continue;
             }
@@ -137,20 +137,6 @@ final class ImportRowCanonicalizer {
     }
 
     private static boolean present(String value) { return value != null && !value.isBlank(); }
-    private static int maximumLength(String field) {
-        return switch (field) {
-            case "name", "supplier_name" -> 160;
-            case "classification_reason" -> 500;
-            case "sku" -> 64;
-            case "gtin" -> 14;
-            case "country_code" -> 2;
-            case "manufacturer_lot", "manufacturer_source", "manufacturer_reference", "date_source", "date_reference",
-                    "provenance", "supplier_reference", "source_evidence_reference", "source_reference" -> 256;
-            case "manufacturer_identity_key" -> 200;
-            case "store", "lot", "storage_location", "external_store_id" -> 256;
-            default -> 4096;
-        };
-    }
     private static String issueCode(ImportTemplate.Kind kind) {
         return switch (kind) {
             case SKU -> "SKU_INVALID";

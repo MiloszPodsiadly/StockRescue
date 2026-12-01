@@ -78,4 +78,3 @@ export function updateImportReviewConsent(current: ImportReviewConsent, key: str
   const confirmations = current.contextKey === key ? current.confirmations : {}
   return { contextKey: key, confirmations: { ...confirmations, [confirmation]: checked } }
 }
-
