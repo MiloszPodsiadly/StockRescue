@@ -4,8 +4,11 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.time.Duration;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +23,10 @@ import com.stockrescue.catalog.application.FoodSafetyEvaluationService;
 import com.stockrescue.inventory.application.InventoryCommands.AllocationChange;
 import com.stockrescue.inventory.application.InventoryCommands.PositionReference;
 import com.stockrescue.inventory.application.InventoryCommands.ReceiveGoods;
+import com.stockrescue.inventory.application.InventoryCommands.OpeningBalance;
+import com.stockrescue.inventory.application.InventoryCommands.OpeningBalanceLine;
+import com.stockrescue.inventory.application.InventoryCommands.OpeningBalancePosition;
+import com.stockrescue.inventory.application.InventoryCommands.OpeningBalanceResult;
 import com.stockrescue.inventory.application.InventoryCommands.ReceiveGoodsDocument;
 import com.stockrescue.inventory.application.InventoryCommands.ReceiveGoodsDocumentLine;
 import com.stockrescue.inventory.application.InventoryCommands.ReceiptDocumentLineResult;
@@ -48,10 +55,12 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 @Service
-public class InventoryService {
+public class InventoryService implements InventoryOpeningPort {
     /** Kept in sync with the public receipt-document schema's maxItems bound. */
     public static final int MAX_RECEIPT_DOCUMENT_LINES=50;
     public static final int MAX_TRANSFER_LINES=50;
+    public static final int MAX_OPENING_BALANCE_LINES=2_000;
+    private static final Duration OPENING_COUNT_MAX_AGE=Duration.ofHours(24);
     public record Page<T>(List<T> items,boolean hasMore) { public Page { items=List.copyOf(items); } }
     private record NormalizedReceiptLine(String documentLineReference,PositionReference position,long quantity,long expectedVersion) { }
     private record NormalizedReceiptDocument(UUID requestId,String supplierKey,String documentType,String documentReference,
@@ -85,6 +94,123 @@ public class InventoryService {
     public InventoryService(AccessPolicy access,InventoryRepository inventory,FoodSafetyEvaluationService safety,
             AuditWriter audit,ObjectMapper json,Clock clock) {
         this.access=access;this.inventory=inventory;this.safety=safety;this.audit=audit;this.json=json;this.clock=clock;
+    }
+
+    /** Posts the approved physical count directly to the inventory ledger in the caller's activation transaction. */
+    @Transactional(timeout=90,isolation=Isolation.READ_COMMITTED)
+    @Override
+    public OpeningBalanceResult activateOpeningBalance(UUID actor,UUID org,UUID store,OpeningBalance request) {
+        var member=access.requireStore(actor,org,store,StoreAction.APPROVE_CUTOVER,true);
+        if(request==null || request.requestId()==null || request.importRunId()==null || request.manifestId()==null
+                || request.approvalId()==null || request.previewDigest()==null || request.previewDigest().length!=32
+                || request.scopeDigest()==null || request.scopeDigest().length!=32 || request.cutoverAt()==null
+                || request.lines()==null || request.lines().isEmpty() || request.lines().size()>MAX_OPENING_BALANCE_LINES)
+            throw failure(Kind.INVALID_REQUEST);
+        String timezone=text(request.storeTimezone(),100);
+        String documentType=text(request.sourceDocumentType(),32);
+        String documentReference=text(request.sourceDocumentReference(),200);
+        var cutover=request.cutoverAt().truncatedTo(ChronoUnit.MICROS);
+        var now=clock.instant();
+        try { ZoneId.of(timezone); }
+        catch(RuntimeException invalidZone) { throw failure(Kind.INVALID_REQUEST); }
+        if(cutover.isAfter(now) || cutover.isBefore(now.minus(OPENING_COUNT_MAX_AGE))) throw failure(Kind.CONFLICT);
+
+        if(request.lines().stream().anyMatch(java.util.Objects::isNull)) throw failure(Kind.INVALID_REQUEST);
+        var lines=request.lines().stream().sorted(Comparator.comparing(OpeningBalanceLine::productId)
+                .thenComparing(OpeningBalanceLine::lotId).thenComparing(OpeningBalanceLine::locationId)
+                .thenComparing(OpeningBalanceLine::fileId).thenComparingInt(OpeningBalanceLine::recordNumber)).toList();
+        var seenPositions=new HashSet<PositionIdentity>();
+        var seenRows=new HashSet<String>();
+        long total=0;
+        for(var line:lines) {
+            if(line==null || line.fileId()==null || line.scanGeneration()!=1 || line.recordNumber()<1
+                    || line.locationId()==null || line.productId()==null || line.lotId()==null || line.quantity()<0
+                    || line.storeVersion()<0 || line.productVersion()<0 || line.lotVersion()<0 || line.locationVersion()<0
+                    || line.policyId()==null || line.policyVersion()<1 || line.classificationConfirmationId()==null
+                    || line.classificationProductVersion()<0) throw failure(Kind.INVALID_REQUEST);
+            text(line.sourceReference(),200);
+            if(!seenPositions.add(new PositionIdentity(line.locationId(),line.productId(),line.lotId()))
+                    || !seenRows.add(line.fileId()+":"+line.scanGeneration()+":"+line.recordNumber()))
+                throw failure(Kind.CONFLICT);
+            try { total=Math.addExact(total,line.quantity()); }
+            catch(ArithmeticException overflow) { throw failure(Kind.INVALID_REQUEST); }
+        }
+        byte[] digest=openingFingerprint(store,request,lines);
+        inventory.lockRequest(org,actor,InventoryOperation.OPENING_BALANCE,request.requestId());
+        var prior=inventory.command(org,actor,InventoryOperation.OPENING_BALANCE,request.requestId());
+        if(prior.isPresent()) {
+            var receipt=prior.orElseThrow();
+            if(!receipt.storeId().equals(store) || !MessageDigest.isEqual(receipt.payloadDigest(),digest))
+                throw failure(Kind.IDEMPOTENCY_CONFLICT);
+            return json.readValue(receipt.outcome(),OpeningBalanceResult.class);
+        }
+
+        inventory.lockStoreForReconciliation(org,store);
+        inventory.lockOpeningStore(org,store);
+        if(!inventory.openingStoreEligible(actor,org,store,request.importRunId(),request.manifestId(),request.approvalId(),
+                request.previewDigest(),request.scopeDigest(),timezone)) throw failure(Kind.CONFLICT);
+        var identities=lines.stream().map(line->new PositionIdentity(line.locationId(),line.productId(),line.lotId())).toList();
+        inventory.lockActiveContexts(org,store,identities);
+        for(var productId:lines.stream().map(OpeningBalanceLine::productId).distinct().sorted().toList())
+            safety.lockOpeningPolicyScope(org,productId);
+
+        var safetySession=safety.openingSession(actor,org,store);
+        for(var line:lines) {
+            var evaluation=safety.evaluateOpening(safetySession,line.lotId(),line.locationId(),FoodSafetyEvaluation.Operation.SALE);
+            boolean current= evaluation.storeVersion()==line.storeVersion()
+                    && evaluation.productVersion()==line.productVersion() && evaluation.lotVersion()==line.lotVersion()
+                    && evaluation.locationVersion()!=null && evaluation.locationVersion()==line.locationVersion()
+                    && evaluation.policy()!=null && evaluation.policy().id().toString().equals(line.policyId())
+                    && evaluation.policy().version()==line.policyVersion()
+                    && evaluation.operatorClassificationConfirmation()!=null
+                    && evaluation.operatorClassificationConfirmation().id().toString().equals(line.classificationConfirmationId())
+                    && evaluation.operatorClassificationConfirmation().productVersion()==line.classificationProductVersion();
+            if(!current || line.quantity()>0 && evaluation.decision()!=FoodSafetyEvaluation.Decision.ALLOWED)
+                throw failure(Kind.CONFLICT);
+        }
+
+        var positions=new ArrayList<OpeningBalancePosition>(lines.size());
+        var requestedPositions=lines.stream().map(line->new InventoryRepository.OpeningPositionInput(UUID.randomUUID(),
+                line.locationId(),line.productId(),line.lotId())).toList();
+        var created=inventory.createOpeningPositions(org,store,requestedPositions);
+        for(int index=0;index<lines.size();index++) {
+            var line=lines.get(index);
+            var position=created.get(index);
+            positions.add(new OpeningBalancePosition(position.id(),line.locationId(),line.productId(),line.lotId(),
+                    line.quantity(),1,new StockBuckets(line.quantity(),0,0,0)));
+        }
+        UUID commandId=UUID.randomUUID(),movementId=UUID.randomUUID();
+        var result=new OpeningBalanceResult(commandId,movementId,request.importRunId(),null,total,lines.size(),positions);
+        var command=new CommandReceipt(commandId,org,store,actor,member.membershipId(),InventoryOperation.OPENING_BALANCE,
+                request.requestId(),digest,json.writeValueAsString(result));
+        if(!inventory.recordCommand(command)) throw failure(Kind.IDEMPOTENCY_CONFLICT);
+        inventory.recordMovement(movementId,command,"Post approved physical opening balance",
+                "opening-cutover:"+request.importRunId());
+        inventory.postOpeningLines(org,store,movementId,created,lines.stream().map(OpeningBalanceLine::quantity).toList());
+        audit.securityChange(actor,org,"opening-cutover",request.importRunId(),"STOCK_OPENING_BALANCE_POSTED",
+                Map.of("commandId",commandId,"movementId",movementId,"manifestId",request.manifestId(),
+                        "approvalId",request.approvalId(),"previewSha256",HexFormat.of().formatHex(request.previewDigest()),
+                        "scopeSha256",HexFormat.of().formatHex(request.scopeDigest()),"countLineCount",lines.size(),
+                        "physicalUnits",total,"sourceDocumentType",documentType,"sourceDocumentReference",documentReference),
+                "Approved opening physical count posted to inventory");
+        return result;
+    }
+
+    private static byte[] openingFingerprint(UUID store,OpeningBalance request,List<OpeningBalanceLine> lines) {
+        var fields=new ArrayList<Object>();
+        fields.add(store);fields.add(InventoryOperation.OPENING_BALANCE);fields.add(request.importRunId());
+        fields.add(request.manifestId());fields.add(request.approvalId());
+        fields.add(HexFormat.of().formatHex(request.previewDigest()));fields.add(HexFormat.of().formatHex(request.scopeDigest()));
+        fields.add(request.cutoverAt());fields.add(request.storeTimezone());fields.add(request.sourceDocumentType());
+        fields.add(request.sourceDocumentReference());
+        for(var line:lines) {
+            fields.add(line.fileId());fields.add(line.scanGeneration());fields.add(line.recordNumber());fields.add(line.locationId());
+            fields.add(line.productId());fields.add(line.lotId());fields.add(line.quantity());fields.add(line.sourceReference());
+            fields.add(line.storeVersion());fields.add(line.productVersion());fields.add(line.lotVersion());
+            fields.add(line.locationVersion());fields.add(line.policyId());fields.add(line.policyVersion());
+            fields.add(line.classificationConfirmationId());fields.add(line.classificationProductVersion());
+        }
+        return InventoryFingerprint.of(fields.toArray());
     }
 
     @Transactional

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:stockrescue:import-activated:v1",
+  "title": "ImportActivated v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId", "eventType", "schemaVersion", "occurredAt", "tenantId", "aggregateType",
+    "aggregateId", "aggregateVersion", "correlationId", "causationId", "dataClassification", "data"
+  ],
+  "properties": {
+    "eventId": { "$ref": "#/$defs/uuid" },
+    "eventType": { "const": "ImportActivated" },
+    "schemaVersion": { "const": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "tenantId": { "$ref": "#/$defs/uuid" },
+    "aggregateType": { "const": "DATA_IMPORT_RUN" },
+    "aggregateId": { "$ref": "#/$defs/uuid" },
+    "aggregateVersion": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
+    "correlationId": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        { "type": "null" }
+      ]
+    },
+    "causationId": { "$ref": "#/$defs/uuid" },
+    "dataClassification": { "const": "INTERNAL" },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["activationId", "dataset", "storeId", "manifestId", "acceptedRowCount", "previewSha256", "scopeSha256"],
+      "properties": {
+        "activationId": { "$ref": "#/$defs/uuid" },
+        "dataset": { "enum": ["STORES", "PRODUCTS", "LOTS", "OPENING_STOCK", "DAILY_SALES", "AVAILABILITY"] },
+        "storeId": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "manifestId": { "$ref": "#/$defs/uuid" },
+        "acceptedRowCount": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "previewSha256": { "$ref": "#/$defs/sha256" },
+        "scopeSha256": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "data": { "properties": { "dataset": { "const": "OPENING_STOCK" } } } } },
+      "then": { "properties": { "data": { "properties": {
+        "storeId": { "$ref": "#/$defs/uuid" },
+        "scopeSha256": { "$ref": "#/$defs/sha256" }
+      } } } }
+    },
+    {
+      "if": { "properties": { "data": { "properties": { "dataset": { "enum": ["LOTS", "OPENING_STOCK", "DAILY_SALES", "AVAILABILITY"] } } } } },
+      "then": { "properties": { "data": { "properties": { "storeId": { "$ref": "#/$defs/uuid" } } } },
+      "else": { "properties": { "data": { "properties": { "storeId": { "type": "null" } } } } }
+    },
+    {
+      "if": { "properties": { "data": { "properties": { "dataset": { "not": { "const": "OPENING_STOCK" } } } } } },
+      "then": { "properties": { "data": { "properties": { "scopeSha256": { "type": "null" } } } } }
+    }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

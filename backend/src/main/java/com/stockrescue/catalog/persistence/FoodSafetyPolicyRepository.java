@@ -19,6 +19,11 @@ public class FoodSafetyPolicyRepository {
     public record Receipt(FoodSafetyPolicyVersion version,byte[] digest) { }
     private final JdbcClient jdbc;
     public FoodSafetyPolicyRepository(JdbcClient jdbc) { this.jdbc=jdbc; }
+    public void lockScope(UUID org,ProductCategory category,TemperatureClass temperature) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))")
+                .param("key","food-safety-policy:"+org+":"+category+":"+temperature)
+                .query((row,index)->true).single();
+    }
     public Optional<FoodSafetyPolicyVersion> current(UUID org,ProductCategory category,TemperatureClass temperature) {
         return jdbc.sql("SELECT * FROM stockrescue.food_safety_policy_version WHERE org_id=:org AND product_category=:category AND temperature_class=:temperature ORDER BY version DESC LIMIT 1")
                 .param("org",org).param("category",category.name()).param("temperature",temperature.name()).query((row,index) -> version(row)).optional();

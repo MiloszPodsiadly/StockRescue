@@ -10,6 +10,7 @@ import java.util.UUID;
 import com.stockrescue.access.application.AccessPolicy;
 import com.stockrescue.access.application.EffectivePermissions.StoreAction;
 import com.stockrescue.access.application.OrganizationUnavailableException;
+import com.stockrescue.inventory.persistence.InventoryRepository;
 import com.stockrescue.platform.audit.AuditWriter;
 import com.stockrescue.stores.domain.ConfigurationFailure;
 import com.stockrescue.stores.domain.LocationData;
@@ -26,14 +27,17 @@ public class StorageLocationService {
     public record Result(StorageLocation location,boolean created) { }
     public record Page(List<StorageLocation> items,boolean hasMore,boolean canManage) { }
     private final AccessPolicy access;private final StorageLocationRepository locations;private final ZoneRepository zones;private final StoreRepository stores;private final AuditWriter audit;
+    private final InventoryRepository inventory;
     private final TransferCustodyArchiveGuard transferArchiveGuard;
     public StorageLocationService(AccessPolicy access,StorageLocationRepository locations,ZoneRepository zones,StoreRepository stores,
-            AuditWriter audit,TransferCustodyArchiveGuard transferArchiveGuard) {
+            AuditWriter audit,TransferCustodyArchiveGuard transferArchiveGuard,InventoryRepository inventory) {
         this.access=access;this.locations=locations;this.zones=zones;this.stores=stores;this.audit=audit;this.transferArchiveGuard=transferArchiveGuard;
+        this.inventory=inventory;
     }
     @Transactional
     public Result create(UUID actor,UUID org,UUID store,UUID request,LocationData data) {
         access.requireStoreIncludingArchived(actor,org,store,StoreAction.MANAGE_STORAGE_LOCATIONS,true);
+        inventory.lockStoreForWrite(org,store);
         if (request==null || data==null) ZoneService.invalid();
         var digest=digest(store.toString(),data.code(),data.name(),data.zoneId().toString());var id=UUID.randomUUID();
         if (!locations.reserve(actor,org,store,Operation.CREATE,request,id,0,digest)) return replay(actor,org,store,Operation.CREATE,request,digest);
@@ -49,6 +53,7 @@ public class StorageLocationService {
     @Transactional
     public Result rename(UUID actor,UUID org,UUID store,UUID id,UUID request,long version,String name,String reason) {
         access.requireStoreIncludingArchived(actor,org,store,StoreAction.MANAGE_STORAGE_LOCATIONS,true);
+        inventory.lockStoreForWrite(org,store);
         validate(request,version,reason);reason=reason.strip();
         var before=existing(org,store,id,true);name=new LocationData(before.data().code(),name,before.data().zoneId()).name();
         var digest=digest(store.toString(),id.toString(),Long.toString(version),name,reason);
@@ -62,6 +67,7 @@ public class StorageLocationService {
     @Transactional
     public Result archive(UUID actor,UUID org,UUID store,UUID id,UUID request,long version,String reason) {
         access.requireStoreIncludingArchived(actor,org,store,StoreAction.MANAGE_STORAGE_LOCATIONS,true);
+        inventory.lockStoreForWrite(org,store);
         validate(request,version,reason);reason=reason.strip();
         var digest=digest(store.toString(),id.toString(),Long.toString(version),reason);
         if (!locations.reserve(actor,org,store,Operation.ARCHIVE,request,id,version+1,digest)) return replay(actor,org,store,Operation.ARCHIVE,request,digest);

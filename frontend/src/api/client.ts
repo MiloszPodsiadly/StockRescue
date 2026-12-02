@@ -69,6 +69,22 @@ function problemMessage(error: ApiError): string {
     case 'RECEIPT_ALREADY_RECORDED': return 'This supplier document line has already been received. Review the saved receipt instead of recording it twice.'
     case 'CATALOG_CONFLICT': return 'Catalog data changed or conflicts with saved data. Reload and review your request.'
     case 'CATALOG_INACTIVE': return 'This catalog record or its parent is archived. Review saved history.'
+    case 'AMBIGUOUS_LOT_IDENTITY': return 'More than one manufacturer lot matches this code. Map the confirmed manufacturer identity key, then validate the import again.'
+    case 'GTIN_REVIEW_REQUIRED': return 'Potential matches for this GTIN changed. Review the current catalog matches before continuing.'
+    case 'IMPORT_CONFLICT': return 'The import state or source data changed. Reload the run and review its current state before continuing.'
+    case 'IMPORT_ACTIVATION_LIMIT': return 'This dataset exceeds its activation row limit. Review the template limit; a complete physical opening must stay in one file and cannot be split into partial openings.'
+    case 'IMPORT_CUTOVER_ALREADY_ACTIVATED': return 'This physical opening was already activated. Reload the run and recover its saved outcome before taking another action.'
+    case 'IMPORT_CUTOVER_INDEPENDENT_APPROVER_REQUIRED': return 'A different authorized operator must approve the physical count.'
+    case 'IMPORT_CUTOVER_SAFETY_EVIDENCE_CHANGED': return 'Physical-count safety evidence changed. Recount the complete store scope, create a new preview and obtain independent approval.'
+    case 'IMPORT_HISTORICAL_DATE_NOT_CLOSED': return 'Choose a fully closed store-local business date and create a new import run.'
+    case 'IMPORT_INVALID_CSV': return 'Review the validation issues, CSV encoding, headers and record structure before validating again.'
+    case 'IMPORT_INVALID_TRANSITION': return 'This run no longer allows that action. Reload it and choose from the actions currently available.'
+    case 'IMPORT_QUOTA_EXCEEDED': return 'The organization has reached its retained import storage limit. Review retained runs or contact an administrator.'
+    case 'IMPORT_RATE_LIMITED': return 'Import processing is at capacity. Wait briefly, then retry the same request.'
+    case 'IMPORT_RUN_EXPIRED': return 'This run expired after inactivity. Create a new import run from the source file; keep this run for audit history.'
+    case 'IMPORT_SOURCE_IDENTITY_CONFLICT': return 'This source identity is already bound to different business data. Correct the source identity or mapping, then review a new preview.'
+    case 'IMPORT_STALE_PREVIEW': return 'The reviewed import changed. Reload it, review the current preview and confirm it again.'
+    case 'SERVICE_UNAVAILABLE': return 'Processing is temporarily unavailable. Check the current run status before retrying the operation.'
     case 'CONFIGURATION_CONFLICT': return 'A newer configuration was saved or this route already exists. Reload the saved values and review before trying again.'
     case 'ZONE_IMPACT_CHANGED': return 'The zone or its lane impact changed. Refresh the impact preview and confirm again.'
     case 'ZONE_HAS_ACTIVE_LOCATIONS': return 'Archive active storage locations before deactivating this zone. Refresh the impact preview.'
@@ -85,8 +101,9 @@ function problemMessage(error: ApiError): string {
   }
 }
 
-export function requestSignal(signal?: AbortSignal): AbortSignal {
-  return signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000)
+export function requestSignal(signal?: AbortSignal, timeoutMs = 8000): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
 export async function csrf(signal?: AbortSignal, refresh = false) {

@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.UncategorizedSQLException;
@@ -56,7 +57,7 @@ class TransferPersistenceTest {
         source = dataSource(DATABASE);
         jdbc = JdbcClient.create(source);
         transactions = new TransactionTemplate(new JdbcTransactionManager(source));
-        inventory = new InventoryRepository(jdbc, new ObjectMapper());
+        inventory = new InventoryRepository(jdbc, new JdbcTemplate(source), new ObjectMapper());
         transfers = new TransferRepository(jdbc);
         transferOutbox = new TransferOutboxRepository(jdbc);
         Flyway.configure().dataSource(source).defaultSchema("public").cleanDisabled(true).load().migrate();

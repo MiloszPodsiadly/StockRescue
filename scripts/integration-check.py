@@ -117,12 +117,26 @@ def main():
         action="store_true",
         help="build an isolated Compose project and run only the stock transfer browser journey",
     )
+    isolated_e2e.add_argument(
+        "--data-import-e2e-only",
+        nargs="?",
+        const="all",
+        choices=("all", "product-recovery", "complete-store"),
+        help="build an isolated Compose project and run data-import browser workflows (all, product-recovery, or complete-store)",
+    )
+    parser.add_argument(
+        "--data-import-backup-restore",
+        action="store_true",
+        help="after the complete-store data-import workflow, restore a database dump and verify cutover evidence",
+    )
     parser.add_argument(
         "--keep-on-failure",
         action="store_true",
         help="retain this run's isolated Compose project and generated env file for debugging",
     )
     arguments = parser.parse_args()
+    if arguments.data_import_backup_restore and arguments.data_import_e2e_only != "complete-store":
+        parser.error("--data-import-backup-restore requires --data-import-e2e-only complete-store")
 
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)
@@ -141,10 +155,11 @@ def main():
     environment_file = working / f"{project}.env"
     postgres_admin_password = uuid4().hex
     database_password = uuid4().hex
+    retention_delay = "DATA_IMPORT_RETENTION_DELAY=1s\n" if arguments.data_import_backup_restore else ""
     write_private_environment_file(
         environment_file,
         f"POSTGRES_ADMIN_PASSWORD={postgres_admin_password}\n"
-        f"DATABASE_PASSWORD={database_password}\nWEB_PORT={arguments.port}\n",
+        f"DATABASE_PASSWORD={database_password}\nWEB_PORT={arguments.port}\n{retention_delay}",
     )
     compose = ["docker", "compose", "--env-file", str(environment_file), "-p", project]
     base_url = f"http://127.0.0.1:{arguments.port}"
@@ -247,6 +262,303 @@ def main():
 
     def run(*command, **options):
         return execute(compose + list(command), **options)
+
+    def verify_data_import_backup_restore():
+        restore_database = f"stockrescue_restore_{uuid4().hex[:12]}"
+        query = """
+            WITH opening_run AS (
+                SELECT org_id,id,source_id,store_id,reconciliation_run_id
+                FROM stockrescue.data_import_run
+                WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED'
+                ORDER BY updated_at DESC,id DESC LIMIT 1
+            ), product_run AS (
+                SELECT org_id,id,source_id
+                FROM stockrescue.data_import_run
+                WHERE dataset_type='PRODUCTS' AND status IN ('COMMITTED','RECONCILED')
+                ORDER BY updated_at DESC,id DESC LIMIT 1
+            ), relevant_run AS (
+                SELECT org_id,id FROM opening_run
+                UNION ALL
+                SELECT org_id,id FROM product_run
+            )
+            SELECT json_build_object(
+                'opening_runs',(SELECT count(*) FROM opening_run),
+                'product_runs',(SELECT count(*) FROM product_run),
+                'files',(SELECT count(*) FROM stockrescue.data_import_file f
+                    JOIN relevant_run r ON r.org_id=f.org_id AND r.id=f.run_id),
+                'retained_files',(SELECT count(*) FROM stockrescue.data_import_file f
+                    JOIN relevant_run r ON r.org_id=f.org_id AND r.id=f.run_id
+                    WHERE f.content IS NOT NULL AND octet_length(f.content)=f.byte_size),
+                'raw_file_fingerprint',(SELECT md5(coalesce(string_agg(
+                    encode(f.raw_sha256,'hex') || ':' || md5(encode(f.content,'hex')),'|' ORDER BY f.run_id),''))
+                    FROM stockrescue.data_import_file f JOIN relevant_run r ON r.org_id=f.org_id AND r.id=f.run_id),
+                'staging_rows',(SELECT count(*) FROM stockrescue.data_import_staging_row s
+                    JOIN relevant_run r ON r.org_id=s.org_id AND r.id=s.run_id),
+                'staging_fingerprint',(SELECT md5(coalesce(string_agg(
+                    coalesce(s.raw_values::text,'<purged>'),'|' ORDER BY s.run_id,s.record_number),''))
+                    FROM stockrescue.data_import_staging_row s JOIN relevant_run r ON r.org_id=s.org_id AND r.id=s.run_id),
+                'product_source_identities',(SELECT count(*) FROM stockrescue.data_import_source_identity i
+                    JOIN stockrescue.data_import_provenance p ON p.org_id=i.org_id AND p.source_identity_id=i.id
+                    JOIN product_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'product_provenance_rows',(SELECT count(*) FROM stockrescue.data_import_provenance p
+                    JOIN product_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'product_identity_fingerprint',(SELECT md5(coalesce(string_agg(
+                    i.dataset_type || ':' || i.external_id || ':' || encode(p.raw_sha256,'hex') || ':' || encode(p.normalized_sha256,'hex'),
+                    '|' ORDER BY i.external_id,p.revision),'')) FROM stockrescue.data_import_source_identity i
+                    JOIN stockrescue.data_import_provenance p ON p.org_id=i.org_id AND p.source_identity_id=i.id
+                    JOIN product_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'opening_preview_manifests',(SELECT count(*) FROM stockrescue.data_import_preview_manifest p
+                    JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'preview_manifest_fingerprint',(SELECT md5(coalesce(string_agg(
+                    encode(p.preview_digest,'hex') || ':' || encode(p.normalized_sha256,'hex') || ':' ||
+                    coalesce(p.manifest->>'resolutionEvidenceSha256',''),
+                    '|' ORDER BY p.id),'')) FROM stockrescue.data_import_preview_manifest p
+                    JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'opening_preview_rows',(SELECT count(*) FROM stockrescue.data_import_preview_row p
+                    JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'opening_preview_payload_rows_retained',(SELECT count(*) FROM stockrescue.data_import_preview_row p
+                    JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id WHERE p.resolution IS NOT NULL),
+                'opening_preview_proof_fingerprint',(SELECT md5(coalesce(string_agg(
+                    p.record_number::text || ':' || encode(p.canonical_sha256,'hex') || ':' ||
+                    encode(p.logical_identity_sha256,'hex') || ':' || p.plan_action || ':' ||
+                    encode(p.resolution_sha256,'hex'), '|' ORDER BY p.record_number),''))
+                    FROM stockrescue.data_import_preview_row p JOIN opening_run r ON r.org_id=p.org_id AND r.id=p.run_id),
+                'preview_usage',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u
+                    JOIN opening_run r ON r.org_id=u.org_id),
+                'evidence_usage',(SELECT u.evidence_bytes FROM stockrescue.data_import_storage_usage u
+                    JOIN opening_run r ON r.org_id=u.org_id),
+                'preview_purge_receipts',(SELECT count(*) FROM stockrescue.audit_entry a
+                    JOIN opening_run r ON r.org_id=a.org_id WHERE a.resource_type='data-import-preview-retention'
+                    AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'),
+                'opening_manifests',(SELECT count(*) FROM stockrescue.data_import_manifest m
+                    JOIN opening_run r ON r.org_id=m.org_id AND r.id=m.run_id),
+                'opening_manifest_fingerprint',(SELECT md5(coalesce(string_agg(
+                    m.source_document_type || ':' || m.source_document_reference || ':' || m.store_timezone || ':' ||
+                    m.cutover_at::text || ':' || m.complete_physical_scope::text || ':' || m.declared_position_count::text || ':' ||
+                    m.declared_physical_units::text || ':' || encode(m.scope_digest,'hex'),
+                    '|' ORDER BY m.revision),'')) FROM stockrescue.data_import_manifest m
+                    JOIN opening_run r ON r.org_id=m.org_id AND r.id=m.run_id),
+                'opening_approvals',(SELECT count(*) FROM stockrescue.data_import_cutover_approval a
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'approval_fingerprint',(SELECT md5(coalesce(string_agg(
+                    encode(a.preview_digest,'hex') || ':' || encode(a.scope_digest,'hex') || ':' || a.confirmed::text,
+                    '|' ORDER BY a.approved_at),'')) FROM stockrescue.data_import_cutover_approval a
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'activation_outcomes',(SELECT count(*) FROM stockrescue.data_import_activation_outcome a
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'outcome_fingerprint',(SELECT md5(coalesce(string_agg(a.outcome::text,'|' ORDER BY a.run_id),''))
+                    FROM stockrescue.data_import_activation_outcome a JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'cutover_activations',(SELECT count(*) FROM stockrescue.data_import_cutover_activation a
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'opening_activation_fingerprint',(SELECT md5(coalesce(string_agg(
+                    encode(a.preview_digest,'hex') || ':' || encode(a.scope_digest,'hex') || ':' || a.declared_position_count::text,
+                    '|' ORDER BY a.run_id),'')) FROM stockrescue.data_import_cutover_activation a
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'import_outbox_events',(SELECT count(*) FROM stockrescue.data_import_outbox_event e
+                    JOIN opening_run r ON r.org_id=e.org_id AND r.id=e.run_id),
+                'import_outbox_event_fingerprint',(SELECT md5(coalesce(string_agg(
+                    e.event_type || ':' || e.schema_version::text || ':' || md5(e.payload::text),
+                    '|' ORDER BY e.id),'')) FROM stockrescue.data_import_outbox_event e
+                    JOIN opening_run r ON r.org_id=e.org_id AND r.id=e.run_id),
+                'import_outbox_deliveries',(SELECT count(*) FROM stockrescue.data_import_outbox_delivery d
+                    JOIN opening_run r ON r.org_id=d.org_id AND r.id=d.run_id),
+                'import_outbox_delivery_fingerprint',(SELECT md5(coalesce(string_agg(
+                    d.attempt_count::text || ':' || d.claim_version::text || ':' || (d.published_at IS NOT NULL)::text || ':' ||
+                    (d.parked_at IS NOT NULL)::text || ':' || coalesce(d.last_error_code,''),
+                    '|' ORDER BY d.event_id),'')) FROM stockrescue.data_import_outbox_delivery d
+                    JOIN opening_run r ON r.org_id=d.org_id AND r.id=d.run_id),
+                'inventory_commands',(SELECT count(*) FROM stockrescue.inventory_command_receipt c
+                    JOIN stockrescue.data_import_cutover_activation a ON a.org_id=c.org_id
+                        AND a.store_id=c.store_id AND a.inventory_command_id=c.id
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'inventory_command_fingerprint',(SELECT md5(coalesce(string_agg(
+                    c.operation || ':' || encode(c.payload_digest,'hex'), '|' ORDER BY c.id),''))
+                    FROM stockrescue.inventory_command_receipt c
+                    JOIN stockrescue.data_import_cutover_activation a ON a.org_id=c.org_id
+                        AND a.store_id=c.store_id AND a.inventory_command_id=c.id
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'stock_movements',(SELECT count(*) FROM stockrescue.stock_movement m
+                    JOIN stockrescue.data_import_cutover_activation a ON a.org_id=m.org_id
+                        AND a.store_id=m.store_id AND a.movement_id=m.id
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'stock_movement_fingerprint',(SELECT md5(coalesce(string_agg(
+                    m.operation || ':' || md5(m.reason || ':' || m.evidence_reference), '|' ORDER BY m.id),''))
+                    FROM stockrescue.stock_movement m
+                    JOIN stockrescue.data_import_cutover_activation a ON a.org_id=m.org_id
+                        AND a.store_id=m.store_id AND a.movement_id=m.id
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'stock_movement_lines',(SELECT count(*) FROM stockrescue.stock_movement_line l
+                    JOIN stockrescue.data_import_cutover_activation a ON a.org_id=l.org_id
+                        AND a.store_id=l.store_id AND a.movement_id=l.movement_id
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'stock_movement_line_fingerprint',(SELECT md5(coalesce(string_agg(
+                    l.position_version::text || ':' || l.delta_on_hand::text || ':' || l.delta_reserved::text || ':' ||
+                    l.delta_quarantined::text || ':' || l.delta_other_blocked::text || ':' || l.initialization_after || ':' || l.trust_after,
+                    '|' ORDER BY l.position_id),'')) FROM stockrescue.stock_movement_line l
+                    JOIN stockrescue.data_import_cutover_activation a ON a.org_id=l.org_id
+                        AND a.store_id=l.store_id AND a.movement_id=l.movement_id
+                    JOIN opening_run r ON r.org_id=a.org_id AND r.id=a.run_id),
+                'reconciliation_runs',(SELECT count(*) FROM stockrescue.inventory_reconciliation_run c
+                    JOIN opening_run r ON r.org_id=c.org_id AND r.store_id=c.store_id
+                        AND r.reconciliation_run_id=c.id),
+                'reconciliation_results',(SELECT count(*) FROM stockrescue.inventory_reconciliation_result c
+                    JOIN opening_run r ON r.org_id=c.org_id AND r.store_id=c.store_id
+                        AND r.reconciliation_run_id=c.run_id),
+                'reconciliation_fingerprint',(SELECT md5(coalesce(string_agg(
+                    c.severity || ':' || c.finding_code || ':' || c.position_version::text || ':' ||
+                    md5(c.expected_buckets::text || ':' || c.observed_buckets::text),
+                    '|' ORDER BY c.position_id),'')) FROM stockrescue.inventory_reconciliation_result c
+                    JOIN opening_run r ON r.org_id=c.org_id AND r.store_id=c.store_id
+                        AND r.reconciliation_run_id=c.run_id)
+            )
+        """
+
+        def postgres(stage, arguments, input_bytes=None, timeout=120):
+            result = subprocess.run(
+                compose + ["exec", "-T", "postgres", *arguments],
+                check=False,
+                capture_output=True,
+                input=input_bytes,
+                timeout=timeout,
+            )
+            if result.returncode:
+                raise RuntimeError(
+                    f"Local data-import backup/restore failed during {stage} (exit {result.returncode})"
+                )
+            return result.stdout
+
+        def snapshot(database):
+            output = postgres("snapshot query", [
+                "psql", "-U", "stockrescue_admin", "-d", database, "-A", "-t", "-c", query,
+            ]).decode("utf-8", errors="strict").strip()
+            return json.loads(output)
+
+        payload_before = postgres("pre-compaction payload accounting", [
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-A", "-t", "-c",
+            "WITH target AS (SELECT org_id,id FROM stockrescue.data_import_run "
+            "WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED' "
+            "ORDER BY updated_at DESC,id DESC LIMIT 1) "
+            "SELECT json_build_object('payloadBytes',(SELECT coalesce(sum(octet_length(p.resolution::text)),0) "
+            "FROM stockrescue.data_import_preview_row p JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id), "
+            "'previewBytes',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u "
+            "JOIN target r ON r.org_id=u.org_id))"
+        ]).decode("utf-8", errors="strict").strip()
+        payload_before = json.loads(payload_before)
+        require(payload_before["payloadBytes"] > 0, "Complete-store workflow did not retain preview payload")
+        postgres("age terminal preview for the retention smoke", [
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-c", """
+                BEGIN;
+                CREATE TEMP TABLE selected_preview_run ON COMMIT DROP AS
+                    SELECT org_id,id,clock_timestamp()-INTERVAL '366 days' AS aged_at
+                    FROM stockrescue.data_import_run
+                    WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED'
+                    ORDER BY updated_at DESC,id DESC LIMIT 1;
+                ALTER TABLE stockrescue.data_import_run DISABLE TRIGGER data_import_run_guard;
+                ALTER TABLE stockrescue.data_import_preview_manifest
+                    DISABLE TRIGGER data_import_preview_manifest_immutable;
+                UPDATE stockrescue.data_import_run r SET created_at=t.aged_at,updated_at=t.aged_at
+                    FROM selected_preview_run t WHERE r.org_id=t.org_id AND r.id=t.id;
+                UPDATE stockrescue.data_import_preview_manifest m SET created_at=t.aged_at
+                    FROM selected_preview_run t WHERE m.org_id=t.org_id AND m.run_id=t.id;
+                SET CONSTRAINTS ALL IMMEDIATE;
+                ALTER TABLE stockrescue.data_import_run ENABLE TRIGGER data_import_run_guard;
+                ALTER TABLE stockrescue.data_import_preview_manifest
+                    ENABLE TRIGGER data_import_preview_manifest_immutable;
+                COMMIT;
+            """,
+        ], timeout=30)
+        compaction_deadline = time.monotonic() + 30
+        compacted = None
+        while time.monotonic() < compaction_deadline:
+            output = postgres("preview compaction status", [
+                "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-A", "-t", "-c",
+                "WITH target AS (SELECT org_id,id FROM stockrescue.data_import_run "
+                "WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED' "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1) "
+                "SELECT json_build_object('remaining',(SELECT count(*) FROM stockrescue.data_import_preview_row p "
+                "JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id WHERE p.resolution IS NOT NULL), "
+                "'rows',(SELECT count(*) FROM stockrescue.data_import_preview_row p "
+                "JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id), "
+                "'previewBytes',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u "
+                "JOIN target r ON r.org_id=u.org_id), "
+                "'receipts',(SELECT count(*) FROM stockrescue.audit_entry a JOIN target r ON r.org_id=a.org_id "
+                "WHERE a.resource_type='data-import-preview-retention' AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'))"
+            ]).decode("utf-8", errors="strict").strip()
+            compacted = json.loads(output)
+            if compacted["rows"] > 0 and compacted["remaining"] == 0 and compacted["receipts"] == 1:
+                break
+            time.sleep(0.5)
+        require(compacted is not None and compacted["rows"] > 0 and compacted["remaining"] == 0
+                and compacted["receipts"] == 1,
+                "Retention scheduler did not compact the aged terminal preview and write its receipt")
+        require(compacted["previewBytes"] == payload_before["previewBytes"] - payload_before["payloadBytes"],
+                "Preview quota did not decrease by the exact compacted payload bytes")
+        run("restart", "backend", timeout=60)
+        wait_for("/api/health/integration", 200, seconds=60)
+        time.sleep(2)
+        repeated = postgres("post-restart preview compaction status", [
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", "stockrescue_admin", "-d", "stockrescue", "-A", "-t", "-c",
+            "WITH target AS (SELECT org_id,id FROM stockrescue.data_import_run "
+            "WHERE dataset_type='OPENING_STOCK' AND status='RECONCILED' "
+            "ORDER BY updated_at DESC,id DESC LIMIT 1) "
+            "SELECT json_build_object('remaining',(SELECT count(*) FROM stockrescue.data_import_preview_row p "
+            "JOIN target r ON r.org_id=p.org_id AND r.id=p.run_id WHERE p.resolution IS NOT NULL), "
+            "'previewBytes',(SELECT u.preview_bytes FROM stockrescue.data_import_storage_usage u "
+            "JOIN target r ON r.org_id=u.org_id), "
+            "'receipts',(SELECT count(*) FROM stockrescue.audit_entry a JOIN target r ON r.org_id=a.org_id "
+            "WHERE a.resource_type='data-import-preview-retention' AND a.action='IMPORT_PREVIEW_PAYLOAD_PURGED'))"
+        ]).decode("utf-8", errors="strict").strip()
+        repeated = json.loads(repeated)
+        require(repeated["remaining"] == 0 and repeated["previewBytes"] == compacted["previewBytes"]
+                and repeated["receipts"] == compacted["receipts"],
+                "A backend restart changed compacted proof, quota accounting or purge receipts")
+
+        started = time.monotonic()
+        run("stop", "backend", timeout=60)
+        dump = postgres("dump", [
+            "pg_dump", "--format=custom", "--no-owner", "--no-acl", "--username=stockrescue_admin", "stockrescue",
+        ], timeout=180)
+        require(len(dump) > 1024, "PostgreSQL backup output was empty or unexpectedly small")
+        source = snapshot("stockrescue")
+        require(
+            source["opening_runs"] == 1 and source["product_runs"] == 1
+            and source["files"] >= 2 and source["files"] == source["retained_files"]
+            and source["staging_rows"] > 0 and source["product_source_identities"] > 0
+            and source["product_provenance_rows"] > 0 and source["opening_preview_manifests"] > 0
+            and source["opening_preview_rows"] > 0 and source["opening_preview_payload_rows_retained"] == 0
+            and source["opening_preview_proof_fingerprint"] and source["preview_purge_receipts"] == 1
+            and source["preview_usage"] == compacted["previewBytes"] and source["evidence_usage"] > 0
+            and source["opening_manifests"] == 1 and source["opening_approvals"] == 1
+            and source["activation_outcomes"] == 1 and source["cutover_activations"] == 1
+            and source["import_outbox_events"] == 1 and source["import_outbox_deliveries"] == 1
+            and source["inventory_commands"] == 1 and source["stock_movements"] == 1
+            and source["stock_movement_lines"] > 0 and source["reconciliation_runs"] == 1
+            and source["reconciliation_results"] > 0,
+            "Complete-store workflow did not leave every required cutover recovery record",
+        )
+        database_created = False
+        try:
+            postgres("create restore database", ["createdb", "-U", "stockrescue_admin", "-T", "template0", restore_database])
+            database_created = True
+            postgres("restore dump", [
+                "pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
+                "-U", "stockrescue_admin", "-d", restore_database,
+            ], input_bytes=dump, timeout=180)
+            restored_snapshot = snapshot(restore_database)
+            require(
+                restored_snapshot == source,
+                "Restored database did not preserve import, raw/staged data, ledger, outbox and reconciliation fingerprints",
+            )
+        finally:
+            if database_created:
+                postgres("drop restore database", ["dropdb", "--if-exists", "-U", "stockrescue_admin", restore_database])
+        print(
+            "PASS: retention reclaimed preview quota; restart and PostgreSQL custom backup/restore preserved raw bytes, staged rows, "
+            f"opening manifest, ledger, outbox and reconciliation; dump={len(dump)} bytes, "
+            f"staged_rows={source['staging_rows']}, movement_lines={source['stock_movement_lines']}, "
+            f"elapsed={time.monotonic() - started:.2f}s",
+            flush=True,
+        )
 
     def collect_failure_diagnostics(error):
         message = str(error)
@@ -923,15 +1235,21 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
         deadline = time.monotonic() + seconds
         result = None
         while time.monotonic() < deadline:
-            result = subprocess.run(
-                ["docker", "exec", container, *command],
-                check=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-            )
+            arguments = ["docker", "exec", container, *command]
+            try:
+                result = subprocess.run(
+                    arguments,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=min(30, max(1, deadline - time.monotonic())),
+                )
+            except subprocess.TimeoutExpired:
+                result = subprocess.CompletedProcess(
+                    arguments, 124, "", "docker exec probe timed out"
+                )
             if result.returncode == 0:
                 return result.stdout
             time.sleep(1)
@@ -1313,7 +1631,8 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
         )
 
         if (arguments.inventory_recovery_e2e_only or arguments.operational_configuration_e2e_only
-                or arguments.browser_suite_only or arguments.inventory_ledger_e2e_only or arguments.transfer_e2e_only):
+                or arguments.browser_suite_only or arguments.inventory_ledger_e2e_only or arguments.transfer_e2e_only
+                or arguments.data_import_e2e_only):
             run("up", "--build", "-d", "--wait", "--wait-timeout", "180")
             require(
                 json.loads(wait_for("/api/health/readiness", 200))["status"] == "UP",
@@ -1325,6 +1644,12 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
             )
             if arguments.transfer_e2e_only:
                 browser_tests = ["e2e/transfers.spec.ts"]
+            elif arguments.data_import_e2e_only == "product-recovery":
+                browser_tests = ["e2e/data-imports.spec.ts", "--grep", "owner reviews a UTF-8 product import"]
+            elif arguments.data_import_e2e_only == "complete-store":
+                browser_tests = ["e2e/data-imports.spec.ts", "--grep", "operators import, configure and open a complete store"]
+            elif arguments.data_import_e2e_only:
+                browser_tests = ["e2e/data-imports.spec.ts"]
             elif arguments.inventory_ledger_e2e_only:
                 browser_tests = ["e2e/inventory.spec.ts"]
             elif arguments.browser_suite_only:
@@ -1342,11 +1667,14 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
                     "STOCKRESCUE_TEST_PROJECT": project,
                     "STOCKRESCUE_TEST_ENV_FILE": str(environment_file),
                 },
-                timeout=600 if arguments.browser_suite_only else 360,
+                timeout=600 if arguments.browser_suite_only or arguments.data_import_e2e_only == "all"
+                else 420 if arguments.data_import_e2e_only else 360,
             )
             print(
                 "PASS: isolated stock transfer browser journey"
                 if arguments.transfer_e2e_only
+                else "PASS: isolated data import browser workflows"
+                if arguments.data_import_e2e_only
                 else "PASS: isolated inventory ledger browser test"
                 if arguments.inventory_ledger_e2e_only
                 else "PASS: full isolated browser suite"
@@ -1356,6 +1684,8 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
                 else "PASS: isolated read-only inventory command recovery browser test",
                 flush=True,
             )
+            if arguments.data_import_backup_restore:
+                verify_data_import_backup_restore()
             completed = True
             return
 

@@ -23,6 +23,7 @@ import com.stockrescue.inventory.domain.StockPosition;
 import com.stockrescue.inventory.domain.StockPosition.Initialization;
 import com.stockrescue.inventory.domain.StockPosition.Trust;
 import org.slf4j.MDC;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -38,9 +39,12 @@ public class InventoryRepository {
     }
 
     private final JdbcClient jdbc;
+    private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper json;
 
-    public InventoryRepository(JdbcClient jdbc, ObjectMapper json) { this.jdbc=jdbc; this.json=json; }
+    public InventoryRepository(JdbcClient jdbc, JdbcTemplate jdbcTemplate, ObjectMapper json) {
+        this.jdbc=jdbc;this.jdbcTemplate=jdbcTemplate;this.json=json;
+    }
 
     public Instant databaseTime() {
         return jdbc.sql("SELECT clock_timestamp() AS database_time")
@@ -50,6 +54,7 @@ public class InventoryRepository {
     public record Allocation(UUID id,UUID positionId,String bucket,UUID ownerId,long remaining,String state,long version) {}
     public record Movement(UUID id,InventoryOperation operation,long positionVersion,StockBuckets.Delta delta,String reason,String evidenceReference,Instant recordedAt) {}
     public record PositionIdentity(UUID locationId,UUID productId,UUID lotId) { }
+    public record OpeningPositionInput(UUID id,UUID locationId,UUID productId,UUID lotId) { }
     public record ReceiptLine(UUID positionId,String documentLineReference,long quantity,boolean quarantine) { }
     private record LotLock(UUID id,UUID productId,boolean active) { }
 
@@ -71,6 +76,50 @@ public class InventoryRepository {
         requireWriteTransaction();
         jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))")
                 .param("key","inventory-store:"+org+":"+store).query((row,index)->true).single();
+    }
+
+    /** Locks the parent identity after the exclusive store advisory lock and before opening checks. */
+    public void lockOpeningStore(UUID org,UUID store) {
+        requireWriteTransaction();
+        jdbc.sql("SELECT id FROM stockrescue.store WHERE org_id=:org AND id=:store AND active AND import_onboarding FOR UPDATE")
+                .param("org",org).param("store",store).query(UUID.class).optional()
+                .orElseThrow(OrganizationUnavailableException::new);
+    }
+
+    /** Final database-backed eligibility check; all store inventory writers use the opposing shared lock. */
+    public boolean openingStoreEligible(UUID actor,UUID org,UUID store,UUID run,UUID manifest,UUID approval,
+            byte[] previewDigest,byte[] scopeDigest,String timezone) {
+        requireWriteTransaction();
+        return jdbc.sql("""
+                SELECT s.zone_id=:timezone
+                  AND EXISTS (SELECT 1 FROM stockrescue.data_import_run r
+                    WHERE r.org_id=:org AND r.id=:run AND r.store_id=:store AND r.dataset_type='OPENING_STOCK'
+                      AND r.status='COMMITTING' AND r.preview_digest=:preview)
+                  AND EXISTS (SELECT 1 FROM stockrescue.data_import_manifest m
+                    JOIN stockrescue.data_import_cutover_approval a ON a.org_id=m.org_id AND a.run_id=m.run_id
+                      AND a.manifest_id=m.id AND a.preview_digest=m.preview_digest AND a.scope_digest=m.scope_digest
+                    WHERE m.org_id=:org AND m.run_id=:run AND m.store_id=:store AND m.id=:manifest
+                      AND m.preview_digest=:preview AND m.scope_digest=:scope AND m.store_timezone=:timezone
+                      AND m.complete_physical_scope AND a.id=:approval AND a.approved_by_user_id=:actor AND a.confirmed)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.stock_position p WHERE p.org_id=:org AND p.store_id=:store)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.stock_movement m WHERE m.org_id=:org AND m.store_id=:store)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_command_receipt c WHERE c.org_id=:org AND c.store_id=:store)
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.transfer_order t WHERE t.org_id=:org
+                    AND (t.source_store_id=:store OR t.destination_store_id=:store))
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.inventory_command_intent i
+                    WHERE i.org_id=:org AND i.store_id=:store AND i.state='PENDING')
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.transfer_command_intent i
+                    JOIN stockrescue.transfer_order t ON t.org_id=i.org_id AND t.id=i.transfer_id
+                    WHERE i.org_id=:org AND i.state IN ('PREPARED','SUBMITTED')
+                      AND (t.source_store_id=:store OR t.destination_store_id=:store))
+                  AND NOT EXISTS (SELECT 1 FROM stockrescue.data_import_cutover_activation c
+                    WHERE c.org_id=:org AND c.store_id=:store)
+                FROM stockrescue.store s WHERE s.org_id=:org AND s.id=:store AND s.active AND s.import_onboarding
+                """)
+                .param("actor",actor).param("org",org).param("store",store).param("run",run)
+                .param("manifest",manifest).param("approval",approval)
+                .param("preview",previewDigest).param("scope",scopeDigest).param("timezone",timezone)
+                .query(Boolean.class).optional().orElse(false);
     }
 
     public void lockReceiptDocument(UUID org,String supplier,String type,String document) {
@@ -317,6 +366,108 @@ public class InventoryRepository {
                 """).param("id",id).param("org",org).param("store",store).param("location",location)
                 .param("product",product).param("lot",lot).update();
         return positionByIdentity(org,store,location,lot).orElseThrow();
+    }
+
+    /** Inserts the unique positions of one approved opening without one readback query per row. */
+    public List<StockPosition> createOpeningPositions(UUID org, UUID store, List<OpeningPositionInput> requested) {
+        requireWriteTransaction();
+        if(requested==null || requested.isEmpty() || requested.stream().anyMatch(input -> input==null
+                || input.id()==null || input.locationId()==null || input.productId()==null || input.lotId()==null))
+            throw new IllegalArgumentException("Opening position identities are required");
+        for(int start=0;start<requested.size();start+=500) {
+            var batch=requested.subList(start,Math.min(start+500,requested.size()));
+            int[][] inserted=jdbcTemplate.batchUpdate("""
+                    INSERT INTO stockrescue.stock_position(id,org_id,store_id,location_id,product_id,lot_id)
+                    VALUES (?,?,?,?,?,?)
+                    """,batch,batch.size(),(statement,input)->{
+                statement.setObject(1,input.id());statement.setObject(2,org);statement.setObject(3,store);
+                statement.setObject(4,input.locationId());statement.setObject(5,input.productId());statement.setObject(6,input.lotId());
+            });
+            if(hasFailedBatch(inserted)) throw new InventoryWriteConflict();
+        }
+        return requested.stream().map(input->new StockPosition(input.id(),org,store,input.locationId(),input.productId(),
+                input.lotId(),Initialization.NOT_INITIALIZED,Trust.UNVERIFIED,StockBuckets.ZERO,0)).toList();
+    }
+
+    /** Posts all opening movement lines and their per-position outbox events in bounded JDBC batches. */
+    public void postOpeningLines(UUID org,UUID store,UUID movement,List<StockPosition> positions,List<Long> quantities) {
+        requireWriteTransaction();
+        if(positions==null || quantities==null || positions.isEmpty() || positions.size()!=quantities.size()
+                || positions.stream().anyMatch(position->position==null || position.version()!=0
+                        || position.initialization()!=Initialization.NOT_INITIALIZED)
+                || quantities.stream().anyMatch(quantity->quantity==null || quantity<0))
+            throw new IllegalArgumentException("Opening movement lines are invalid");
+        var recordedAt=jdbc.sql("SELECT recorded_at FROM stockrescue.stock_movement WHERE org_id=:org AND store_id=:store AND id=:id")
+                .param("org",org).param("store",store).param("id",movement)
+                .query((row,index)->row.getTimestamp(1).toInstant()).single();
+        String correlationId=CorrelationIds.requireValidOrNull(MDC.get("correlationId"));
+        for(int start=0;start<positions.size();start+=500) {
+            int end=Math.min(start+500,positions.size());
+            var lineBatch=new java.util.ArrayList<OpeningMovementLine>(end-start);
+            for(int index=start;index<end;index++) lineBatch.add(new OpeningMovementLine(positions.get(index),quantities.get(index)));
+            int[][] linesInserted=jdbcTemplate.batchUpdate("""
+                    INSERT INTO stockrescue.stock_movement_line(org_id,store_id,movement_id,position_id,position_version,
+                        delta_on_hand,delta_reserved,delta_quarantined,delta_other_blocked,initialization_after,trust_after)
+                    VALUES (?,?,?,?,1,?,0,0,0,'INITIALIZED','UNVERIFIED')
+                    """,lineBatch,lineBatch.size(),(statement,line)->{
+                var position=line.position();
+                statement.setObject(1,org);statement.setObject(2,store);statement.setObject(3,movement);
+                statement.setObject(4,position.id());statement.setLong(5,line.quantity());
+            });
+            if(hasFailedBatch(linesInserted)) throw new InventoryWriteConflict();
+            int[][] projectionsUpdated=jdbcTemplate.batchUpdate("""
+                    UPDATE stockrescue.stock_position SET on_hand=?,reserved=0,quarantined=0,other_blocked=0,
+                        initialization_state='INITIALIZED',trust_state='UNVERIFIED',version=1
+                    WHERE org_id=? AND store_id=? AND id=? AND version=0 AND initialization_state='NOT_INITIALIZED'
+                    """,lineBatch,lineBatch.size(),(statement,line)->{
+                statement.setLong(1,line.quantity());statement.setObject(2,org);statement.setObject(3,store);
+                var position=line.position();
+                statement.setObject(4,position.id());
+            });
+            if(hasFailedBatch(projectionsUpdated)) throw new InventoryWriteConflict();
+            var after=new java.util.ArrayList<StockPosition>(lineBatch.size());
+            for(var line:lineBatch) {
+                var before=line.position();long quantity=line.quantity();
+                after.add(new StockPosition(before.id(),org,store,before.locationId(),before.productId(),before.lotId(),
+                        Initialization.INITIALIZED,Trust.UNVERIFIED,new StockBuckets(quantity,0,0,0),1));
+            }
+            var events=new java.util.ArrayList<InventoryOutboxRow>(after.size());
+            for(int index=0;index<after.size();index++) {
+                var position=after.get(index);long quantity=lineBatch.get(index).quantity();UUID eventId=UUID.randomUUID();
+                var envelope=new LinkedHashMap<String,Object>(Map.of("eventId",eventId,"schemaVersion",1,
+                        "eventType","InventoryStockChanged","organizationId",org,"storeId",store,
+                        "positionId",position.id(),"aggregateVersion",position.version(),"movementId",movement,
+                        "occurredAt",recordedAt,"change",Map.of("unit","EA","delta",
+                                new StockBuckets.Delta(quantity,0,0,0),"position",position)));
+                envelope.put("correlationId",correlationId);
+                events.add(new InventoryOutboxRow(eventId,position.id(),position.version(),json.writeValueAsString(envelope)));
+            }
+            int[][] outboxInserted=jdbcTemplate.batchUpdate("""
+                    INSERT INTO stockrescue.inventory_outbox_event(id,org_id,store_id,movement_id,position_id,aggregate_version,
+                        event_type,schema_version,payload,correlation_id)
+                    VALUES (?,?,?, ?,?,?, 'InventoryStockChanged',1,CAST(? AS jsonb),?)
+                    """,events,events.size(),(statement,event)->{
+                statement.setObject(1,event.id());statement.setObject(2,org);statement.setObject(3,store);
+                statement.setObject(4,movement);statement.setObject(5,event.positionId());statement.setLong(6,event.version());
+                statement.setString(7,event.payload());statement.setString(8,correlationId);
+            });
+            if(hasFailedBatch(outboxInserted)) throw new InventoryWriteConflict();
+            int[][] deliveriesInserted=jdbcTemplate.batchUpdate("""
+                    INSERT INTO stockrescue.inventory_outbox_delivery(event_id,org_id,store_id) VALUES (?,?,?)
+                    """,events,events.size(),(statement,event)->{
+                statement.setObject(1,event.id());statement.setObject(2,org);statement.setObject(3,store);
+            });
+            if(hasFailedBatch(deliveriesInserted)) throw new InventoryWriteConflict();
+        }
+    }
+
+    private record OpeningMovementLine(StockPosition position,long quantity) { }
+    private record InventoryOutboxRow(UUID id,UUID positionId,long version,String payload) { }
+
+    private static boolean hasFailedBatch(int[][] results) {
+        for(int[] batch:results) for(int result:batch)
+            if(result==0 || result==java.sql.Statement.EXECUTE_FAILED) return true;
+        return false;
     }
 
     public Optional<CommandReceipt> command(UUID org, UUID actor, InventoryOperation operation, UUID requestId) {

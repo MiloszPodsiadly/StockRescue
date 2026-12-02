@@ -46,6 +46,7 @@ JDBC repositories together:
 | `access` | Memberships, invitations, store assignments, revocation and authorization policy. |
 | `stores` | Store metadata, storage zones, directed transport lanes and cost revisions. |
 | `catalog` | Organization products, manufacturer lot registration and scoped source evidence. |
+| `saleshistory` | Store-scoped, source-attributed daily sales and availability observations with immutable corrections. |
 | `inventory` | Physical receipts, stock quantities, reservations, holds and immutable movement evidence. |
 | `transfers` | Store-to-store requests, reservation ownership, physical custody, reconciliation and transfer events. |
 | `platform` | HTTP/security adapters, sessions, transactions, correlation and audit persistence. |
@@ -160,10 +161,55 @@ preview. Store archival retains location history while making its configuration
 unusable. Eligibility resolves the selected location's zone and rejects archived
 locations or inactive parents.
 
+## Data imports and opening cutover
+
+The `dataimports` module owns registered sources, upload records, staging rows,
+mapping revisions, validation findings, previews and import provenance. Each run
+uses an explicit dataset template and scoped source identity. It keeps the raw
+file digest separately from a normalized fingerprint of canonical row meaning.
+Remapping invalidates prior validation and preview evidence; confirmation binds
+the exact current preview and acknowledged warnings.
+
+Successful activations claim a tenant/source/dataset/store-scoped semantic
+fingerprint. Equivalent runs retain a durable `DUPLICATE` link to the original
+outcome and do not create another business write or activation event.
+Detailed preview resolution payload is reclaimable after 365 days from the later
+of preview creation and terminal transition; manifests, per-row hashes, approvals,
+outcomes and business evidence remain durable. A retained row digest can verify a
+supplied original resolution but cannot reconstruct compacted detail.
+
+Store, product and lot activation uses the owning domain services in one database
+transaction, with immutable source-to-canonical bindings, provenance, audit and
+an `ImportActivated` outbox event. Imported products and lots retain the existing
+operator confirmation requirements. A newly imported store is explicitly marked
+for onboarding, and the store screens identify its required zone and location
+setup without implying physical availability or safe storage. Inventory remains
+the owner of stock positions and movement history. Organization and store
+permissions are checked for each import read and command.
+
+Daily sales and availability activate as analytical history without inventory
+movements. Observations retain the store's IANA time zone, exact source row and
+server-known time; bounded store queries can reproduce what was known at an earlier
+time. Conflicting sources are rejected, and corrections append a reasoned, audited
+revision that supersedes the exact current revision.
+
+Opening stock uses a complete physical count with explicit zero quantities, source
+document identity, cutover time and store time zone. A separate authorized reviewer
+approves its exact manifest. Inventory posts the count as one `OPENING_BALANCE`
+movement and reconciles its ledger, positions, audit and outbox evidence in the same
+transaction. Each designated onboarding store has one cutover; ordinary inventory
+commands become available after its clean reconciliation. Historical sales remain
+independent observations.
+
+Operator steps, current limits, retention, recovery and local backup/restore smoke
+are in the [data import runbook](data-import-runbook.md).
+
 ## Inventory records
 
 A stock position identifies one organization, store, storage location, product and
 manufacturer lot. Composite foreign keys keep those identities consistent. An
+imported lot is resolved by product, manufacturer identity and lot code; a
+code-only reference is accepted only when it identifies one canonical lot.
 uninitialized position carries no assertion about physical stock; an initialized
 zero is distinct. Quantities use integer pieces and explicit overflow checks.
 

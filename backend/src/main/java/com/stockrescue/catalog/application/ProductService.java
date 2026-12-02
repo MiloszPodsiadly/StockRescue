@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.UUID;
 import com.stockrescue.access.application.AccessPolicy;
 import com.stockrescue.access.application.EffectivePermissions;
@@ -25,6 +26,7 @@ public class ProductService {
     public enum State { ACTIVE, ARCHIVED, ALL }
     public record View(Product product, List<OrganizationAction> allowedActions) { }
     public record Creation(View view, boolean created) { }
+    public record ImportIdentityScope(String sku,String gtin) { }
     public record Page(List<View> items, boolean hasMore, boolean canCreate) { }
     public record GtinMatch(UUID productId,String sku,String name,String gtin,boolean active) { }
     public record GtinReview(String gtin,List<GtinMatch> matches,int offset,int limit,boolean hasMore,String matchSetRevision) { }
@@ -71,6 +73,47 @@ public class ProductService {
         var created = products.create(org,id,data).orElseThrow(ProductService::conflict);
         audit.securityChange(actor,org,"product",id,"PRODUCT_CREATED",Map.of("outcome","SUCCEEDED","after",created),"Product catalog registration");
         return new Creation(view(actor,org,created),true);
+    }
+
+    /** Import port: lock the complete identity scope before resolving or changing products. */
+    @Transactional
+    public void lockImportIdentityScopes(UUID actor,UUID org,List<ImportIdentityScope> scopes) {
+        access.requireOrganizationAction(actor,org,OrganizationAction.MANAGE_CATALOG,true);
+        if(scopes==null || scopes.isEmpty() || scopes.stream().anyMatch(scope -> scope==null || scope.sku()==null)) invalid();
+        var gtins=new TreeSet<String>();
+        scopes.stream().map(ImportIdentityScope::gtin).filter(java.util.Objects::nonNull).forEach(gtins::add);
+        gtins.forEach(gtin -> products.lockGtinReviewScope(org,gtin));
+        var skus=new TreeSet<String>();
+        scopes.stream().map(ImportIdentityScope::sku).forEach(skus::add);
+        skus.forEach(sku -> products.lockImportSku(org,sku));
+    }
+
+    /** Import port: reuse only the exact active product identity reviewed by the preview. */
+    @Transactional
+    public Creation createForImport(UUID actor, UUID org, UUID request, ProductData data,
+            String plannedAction,UUID plannedProductId,Long plannedProductVersion) {
+        access.requireOrganizationAction(actor, org, OrganizationAction.MANAGE_CATALOG, true);
+        if (request == null || data == null) invalid();
+        if (!List.of("CREATE","REUSE").contains(plannedAction)
+                || "CREATE".equals(plannedAction) && (plannedProductId!=null || plannedProductVersion!=null)
+                || "REUSE".equals(plannedAction) && (plannedProductId==null || plannedProductVersion==null
+                        || plannedProductVersion<0)) conflict();
+        lockImportIdentityScopes(actor,org,List.of(new ImportIdentityScope(data.sku().value(),
+                data.gtin()==null?null:data.gtin().value())));
+        var existing = products.findBySkuForUpdate(org, data.sku().value());
+        if (existing.isPresent()) {
+            var product = existing.orElseThrow();
+            if (!"REUSE".equals(plannedAction) || !product.id().equals(plannedProductId)
+                    || product.version()!=plannedProductVersion || !product.active() || !product.data().equals(data)) conflict();
+            if (data.gtin() != null) {
+                var matches=products.gtinMatches(org,data.gtin().value(),0,2);
+                if(matches.size()!=1 || !matches.getFirst().productId().equals(product.id()))
+                    throw new CatalogFailure(CatalogFailure.Kind.GTIN_REVIEW_REQUIRED);
+            }
+            return new Creation(view(actor, org, product), false);
+        }
+        if (!"CREATE".equals(plannedAction)) conflict();
+        return create(actor, org, request, data, Boolean.FALSE, null);
     }
 
     @Transactional

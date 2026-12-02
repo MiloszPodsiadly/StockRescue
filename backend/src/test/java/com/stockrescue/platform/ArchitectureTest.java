@@ -20,8 +20,9 @@ class ArchitectureTest {
     private static final ArchRule PLATFORM_HAS_NO_BUSINESS_DEPENDENCIES = noClasses()
             .that().resideInAPackage("com.stockrescue.platform..")
             .should().dependOnClassesThat().resideInAnyPackage("com.stockrescue.identity..",
-                    "com.stockrescue.organizations..", "com.stockrescue.access..", "com.stockrescue.stores..", "com.stockrescue.catalog..", "com.stockrescue.inventory..")
-            .because("features implement platform ports, while technical adapters do not own business rules");
+                    "com.stockrescue.organizations..", "com.stockrescue.access..", "com.stockrescue.stores..", "com.stockrescue.catalog..",
+                    "com.stockrescue.inventory..", "com.stockrescue.dataimports..", "com.stockrescue.saleshistory..")
+            .because("technical adapters must not depend on feature application or domain rules");
 
     @Test
     void featureHttpAndApplicationCodeRespectThePersistenceBoundary() {
@@ -29,19 +30,30 @@ class ArchitectureTest {
                 .importPackages("com.stockrescue");
         PLATFORM_HAS_NO_BUSINESS_DEPENDENCIES.check(production);
         noClasses().that().resideInAnyPackage("com.stockrescue.identity.http..", "com.stockrescue.organizations.http..",
-                        "com.stockrescue.access.http..", "com.stockrescue.stores.http..", "com.stockrescue.catalog.http..", "com.stockrescue.inventory.http..")
+                        "com.stockrescue.access.http..", "com.stockrescue.stores.http..", "com.stockrescue.catalog.http..",
+                        "com.stockrescue.inventory.http..", "com.stockrescue.dataimports.http..", "com.stockrescue.saleshistory.http..")
                 .should().dependOnClassesThat().resideInAnyPackage("com.stockrescue.identity.persistence..",
-                        "com.stockrescue.organizations.persistence..", "com.stockrescue.access.persistence..", "com.stockrescue.stores.persistence..", "com.stockrescue.catalog.persistence..", "com.stockrescue.inventory.persistence..")
+                        "com.stockrescue.organizations.persistence..", "com.stockrescue.access.persistence..", "com.stockrescue.stores.persistence..",
+                        "com.stockrescue.catalog.persistence..", "com.stockrescue.inventory.persistence..", "com.stockrescue.dataimports.persistence..",
+                        "com.stockrescue.saleshistory.persistence..")
                 .check(production);
         noClasses().that().resideInAnyPackage("com.stockrescue.identity.application..", "com.stockrescue.organizations.application..",
-                        "com.stockrescue.access.application..", "com.stockrescue.stores.application..", "com.stockrescue.catalog.application..", "com.stockrescue.inventory.application..")
+                        "com.stockrescue.access.application..", "com.stockrescue.stores.application..", "com.stockrescue.catalog.application..",
+                        "com.stockrescue.inventory.application..", "com.stockrescue.dataimports.application..", "com.stockrescue.saleshistory.application..")
                 .should().dependOnClassesThat().resideInAPackage("org.springframework.jdbc..")
                 .because("application services delegate SQL to their feature repositories")
                 .check(production);
         noClasses().that().resideInAnyPackage("com.stockrescue.identity.application..", "com.stockrescue.organizations.application..",
-                        "com.stockrescue.access.application..", "com.stockrescue.stores.application..", "com.stockrescue.catalog.application..", "com.stockrescue.inventory.application..")
+                        "com.stockrescue.access.application..", "com.stockrescue.stores.application..", "com.stockrescue.catalog.application..",
+                        "com.stockrescue.inventory.application..", "com.stockrescue.dataimports.application..")
                 .should().dependOnClassesThat().resideInAnyPackage("jakarta.servlet..", "com.stockrescue.identity.http..",
-                        "com.stockrescue.organizations.http..", "com.stockrescue.access.http..", "com.stockrescue.stores.http..", "com.stockrescue.catalog.http..", "com.stockrescue.inventory.http..")
+                        "com.stockrescue.organizations.http..", "com.stockrescue.access.http..", "com.stockrescue.stores.http..",
+                        "com.stockrescue.catalog.http..", "com.stockrescue.inventory.http..", "com.stockrescue.dataimports.http..",
+                        "com.stockrescue.saleshistory.http..")
+                .check(production);
+        noClasses().that().resideInAPackage("com.stockrescue.saleshistory..")
+                .should().dependOnClassesThat().resideInAPackage("com.stockrescue.inventory..")
+                .because("historical observations must not change or depend on operational inventory movements")
                 .check(production);
     }
 

@@ -10,6 +10,7 @@ import java.util.UUID;
 import com.stockrescue.access.application.AccessPolicy;
 import com.stockrescue.access.application.EffectivePermissions.StoreAction;
 import com.stockrescue.access.application.OrganizationUnavailableException;
+import com.stockrescue.inventory.persistence.InventoryRepository;
 import com.stockrescue.platform.audit.AuditWriter;
 import com.stockrescue.stores.application.OperationalConfiguration.*;
 import com.stockrescue.stores.domain.ConfigurationFailure;
@@ -27,7 +28,11 @@ public class ZoneService {
     private final LaneRepository lanes;
     private final StoreRepository stores;
     private final AuditWriter audit;
-    public ZoneService(AccessPolicy access, ZoneRepository zones, LaneRepository lanes, StoreRepository stores, AuditWriter audit) { this.access=access;this.zones=zones;this.lanes=lanes;this.stores=stores;this.audit=audit; }
+    private final InventoryRepository inventory;
+    public ZoneService(AccessPolicy access, ZoneRepository zones, LaneRepository lanes, StoreRepository stores,
+            AuditWriter audit,InventoryRepository inventory) {
+        this.access=access;this.zones=zones;this.lanes=lanes;this.stores=stores;this.audit=audit;this.inventory=inventory;
+    }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public ZonePage list(UUID actor,UUID org,UUID store,boolean includeInactive,int offset,int limit) {
         access.requireStoreIncludingArchived(actor,org,store,StoreAction.READ_STORE,false);
@@ -40,6 +45,7 @@ public class ZoneService {
     @Transactional
     public Zone create(UUID actor,UUID org,UUID store,String name,TemperatureClass temperature) {
         access.requireStore(actor,org,store,StoreAction.MANAGE_STORAGE_ZONES,true);
+        inventory.lockStoreForWrite(org,store);
         name=name(name);
         if(temperature==null) invalid();
         var zone=zones.create(org,store,name,temperature).orElseThrow(ZoneService::conflict);
@@ -49,6 +55,7 @@ public class ZoneService {
     @Transactional
     public Zone rename(UUID actor,UUID org,UUID store,UUID id,String name,long version,String reason) {
         access.requireStore(actor,org,store,StoreAction.MANAGE_STORAGE_ZONES,true);
+        inventory.lockStoreForWrite(org,store);
         var before=existing(org,store,id);
         editable(before,version,reason);
         var after=zones.rename(org,store,id,name(name),version).orElseThrow(ZoneService::conflict);
@@ -66,6 +73,7 @@ public class ZoneService {
     @Transactional
     public Zone archive(UUID actor,UUID org,UUID store,UUID id,long version,String reason,String expectedImpactFingerprint) {
         access.requireStore(actor,org,store,StoreAction.MANAGE_STORAGE_ZONES,true);
+        inventory.lockStoreForWrite(org,store);
         zones.detail(org,store,id,false).orElseThrow(OrganizationUnavailableException::new);
         lanes.lockForZoneImpact(org,store,id);
         var before=zones.detail(org,store,id,true).orElseThrow(OrganizationUnavailableException::new);

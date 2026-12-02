@@ -29,4 +29,25 @@ public final class InventoryCommands {
     public record StockChange(UUID requestId,UUID positionId,Long expectedVersion,long quantity,String reason,String evidenceReference) {}
     public record AllocationChange(StockChange stock,UUID allocationId) {}
     public record Result(UUID movementId,UUID positionId,long positionVersion,StockBuckets buckets,UUID allocationId,UUID receiptId) {}
+    public record OpeningBalance(UUID requestId,UUID importRunId,UUID manifestId,UUID approvalId,byte[] previewDigest,
+            byte[] scopeDigest,java.time.Instant cutoverAt,String storeTimezone,String sourceDocumentType,
+            String sourceDocumentReference,List<OpeningBalanceLine> lines) {
+        public OpeningBalance {
+            previewDigest=previewDigest==null?null:previewDigest.clone();
+            scopeDigest=scopeDigest==null?null:scopeDigest.clone();
+            lines=lines==null?null:List.copyOf(lines);
+        }
+        @Override public byte[] previewDigest() { return previewDigest==null?null:previewDigest.clone(); }
+        @Override public byte[] scopeDigest() { return scopeDigest==null?null:scopeDigest.clone(); }
+    }
+    public record OpeningBalanceLine(UUID fileId,int scanGeneration,int recordNumber,UUID locationId,UUID productId,
+            UUID lotId,long quantity,String sourceReference,long storeVersion,long productVersion,long lotVersion,
+            long locationVersion,String policyId,long policyVersion,String classificationConfirmationId,
+            long classificationProductVersion) { }
+    public record OpeningBalancePosition(UUID positionId,UUID locationId,UUID productId,UUID lotId,
+            long quantity,long version,StockBuckets buckets) { }
+    public record OpeningBalanceResult(UUID commandId,UUID movementId,UUID importRunId,UUID reconciliationRunId,
+            long totalUnits,int countLineCount,List<OpeningBalancePosition> positions) {
+        public OpeningBalanceResult { positions=List.copyOf(positions); }
+    }
 }

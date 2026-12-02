@@ -3,6 +3,7 @@ map $uri $identity_rate_key {
     ~^/api/v1/auth/(csrf|sign-in|sign-up)$ $binary_remote_addr;
 }
 limit_req_zone $identity_rate_key zone=identity:1m rate=2r/s;
+limit_conn_zone $server_name zone=import_uploads:10m;
 
 server {
     listen 8080;
@@ -20,6 +21,47 @@ server {
     location = /healthz {
         access_log off;
         return 204;
+    }
+
+    location ~ ^/api/v1/organizations/[0-9a-fA-F-]\{36\}/data-imports/uploads$ {
+        client_max_body_size 20m;
+        client_body_timeout 10s;
+        access_log off;
+        limit_conn import_uploads 2;
+        limit_conn_status 429;
+        error_page 413 = @import_upload_too_large;
+        error_page 429 = @import_upload_rate_limited;
+        resolver ${BACKEND_RESOLVER} valid=10s ipv6=off;
+        set $backend_upstream http://${BACKEND_HOST}:${BACKEND_PORT};
+        proxy_pass $backend_upstream;
+        proxy_request_buffering on;
+        proxy_connect_timeout 2s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Correlation-ID $request_id;
+    }
+
+    location @import_upload_too_large {
+        default_type application/problem+json;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy no-referrer always;
+        add_header X-Frame-Options DENY always;
+        add_header X-Correlation-ID $request_id always;
+        add_header Cache-Control no-store always;
+        return 413 '{"type":"about:blank","title":"Content Too Large","status":413,"detail":"The CSV exceeds the configured upload limit.","code":"REQUEST_TOO_LARGE","correlationId":"$request_id"}';
+    }
+
+    location @import_upload_rate_limited {
+        default_type application/problem+json;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy no-referrer always;
+        add_header X-Frame-Options DENY always;
+        add_header X-Correlation-ID $request_id always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After 2 always;
+        return 429 '{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"Import processing is at capacity. Retry shortly.","code":"IMPORT_RATE_LIMITED","correlationId":"$request_id"}';
     }
 
     location /api/ {

@@ -87,6 +87,16 @@ public class ProductRepository {
                 .query((row,index) -> product(row)).optional();
     }
 
+    public void lockImportSku(UUID org, String sku) {
+        jdbc.sql("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key,0))) AS locked")
+                .param("key", org + ":import-product:" + sku).query(Integer.class).single();
+    }
+
+    public Optional<Product> findBySkuForUpdate(UUID org, String sku) {
+        return jdbc.sql("SELECT * FROM stockrescue.product WHERE org_id=:org AND sku_normalized=upper(:sku) FOR UPDATE")
+                .param("org", org).param("sku", sku).query((row,index) -> product(row)).optional();
+    }
+
     public Optional<Product> detail(UUID org, UUID id, boolean lock) {
         return jdbc.sql("SELECT * FROM stockrescue.product WHERE org_id=:org AND id=:id" + (lock ? " FOR UPDATE" : ""))
                 .param("org",org).param("id",id).query((row,index) -> product(row)).optional();
