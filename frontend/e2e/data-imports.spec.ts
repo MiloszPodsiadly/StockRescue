@@ -4,7 +4,7 @@ import type { APIRequestContext, APIResponse, Browser, BrowserContext, Page } fr
 import { clickWhenAdmitted, submitCapturedWhenAdmitted } from './support/admission'
 
 test('upload intent recovers the same server-accepted file after its response is lost and the page reloads', async ({ browser }) => {
-  test.setTimeout(120000)
+  test.setTimeout(150000) // Keep the runner from closing the browser at the upload client's 120-second deadline.
   const owner = await createAccount(browser, 'upload-recovery')
   const suffix = randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()
   const organization = await write<{ id: string }>(owner.context.request, '/api/v1/organizations', {
@@ -30,7 +30,7 @@ test('upload intent recovers the same server-accepted file after its response is
       if (route.request().method() !== 'POST') return route.continue()
       requestIds.push(route.request().headers()['idempotency-key'] ?? '')
       if (requestIds.length === 1) {
-        const accepted = await route.fetch()
+        const accepted = await route.fetch({ timeout: 30_000 })
         expect(accepted.status()).toBe(201)
         const body = await accepted.json() as { run: { runId: string } }
         originalRunId = body.run.runId
@@ -39,7 +39,7 @@ test('upload intent recovers the same server-accepted file after its response is
     })
 
     const ambiguousResponse = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname.endsWith('/data-imports/uploads'))
+      && new URL(response.url()).pathname.endsWith('/data-imports/uploads'), { timeout: 30_000 })
     await page.getByRole('button', { name: 'Upload and inspect', exact: true }).click()
     expect((await ambiguousResponse).status(), `intercepted request keys: ${requestIds.length}`).toBe(502)
     await expect(page.getByRole('region', { name: 'Saved upload recovery', exact: true })).toBeVisible()
@@ -61,7 +61,7 @@ test('upload intent recovers the same server-accepted file after its response is
     await expect(page.getByRole('region', { name: 'Saved upload recovery', exact: true })).toBeVisible()
     await page.getByLabel('CSV file').setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
     const replay = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname.endsWith('/data-imports/uploads'))
+      && new URL(response.url()).pathname.endsWith('/data-imports/uploads'), { timeout: 30_000 })
     await page.getByRole('button', { name: 'Check or resume saved upload', exact: true }).click()
     const response = await replay
     expect(response.status()).toBe(200)
@@ -80,9 +80,11 @@ test('upload intent recovers the same server-accepted file after its response is
     expect(runs.items.filter(run => run.runId === originalRunId)).toHaveLength(1)
     expect(runs.items).toHaveLength(1)
   } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' })
-    await page.close()
-    await owner.context.close()
+    if (!page.isClosed()) {
+      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => undefined)
+      await page.close().catch(() => undefined)
+    }
+    await owner.context.close().catch(() => undefined)
   }
 })
 
