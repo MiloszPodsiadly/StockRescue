@@ -24,7 +24,7 @@ test('upload intent recovers the same server-accepted file after its response is
     await page.goto(`/organizations/${organization.id}/data-imports`)
     await expect(page.getByRole('heading', { name: 'Data imports', exact: true })).toBeVisible()
     await page.getByLabel('Import source').selectOption(source.id)
-    await page.getByLabel('CSV file').setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
+    await page.getByLabel('CSV file to upload', { exact: true }).setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
     const uploadPath = `${base}/data-imports/uploads`
     await page.route(url => url.pathname === uploadPath, async route => {
       if (route.request().method() !== 'POST') return route.continue()
@@ -50,7 +50,7 @@ test('upload intent recovers the same server-accepted file after its response is
     expect(savedIntent).not.toContain(csv)
     expect(requestIds[0]).toBeTruthy()
 
-    await page.getByLabel('CSV file').setInputFiles({
+    await page.getByLabel('CSV file to upload', { exact: true }).setInputFiles({
       name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv.replace(`RECOVERY-${suffix}`, `CHANGED-${suffix}`), 'utf8'),
     })
     await page.getByRole('button', { name: 'Check or resume saved upload', exact: true }).click()
@@ -59,7 +59,7 @@ test('upload intent recovers the same server-accepted file after its response is
 
     await page.reload()
     await expect(page.getByRole('region', { name: 'Saved upload recovery', exact: true })).toBeVisible()
-    await page.getByLabel('CSV file').setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
+    await page.getByLabel('CSV file to upload', { exact: true }).setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
     const replay = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname.endsWith('/data-imports/uploads'), { timeout: 30_000 })
     await page.getByRole('button', { name: 'Check or resume saved upload', exact: true }).click()
@@ -70,7 +70,7 @@ test('upload intent recovers the same server-accepted file after its response is
     expect(recovered.run.runId).toBe(originalRunId)
     expect(requestIds).toHaveLength(2)
     expect(requestIds[1]).toBe(requestIds[0])
-    await expect(page.getByRole('heading', { name: 'Column mapping', exact: true })).toBeVisible({ timeout: 30000 })
+    await expect(page.getByRole('heading', { name: 'Column mapping', exact: true, level: 3 })).toBeVisible({ timeout: 30000 })
     expect(new URL(page.url()).pathname).toContain(originalRunId)
     expect(await page.evaluate(() => Object.keys(sessionStorage)
       .some(key => key.startsWith('stockrescue.data-import-upload.v1.')))).toBe(false)
@@ -104,7 +104,12 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   const base = `/api/v1/organizations/${organization.id}`
   await page.goto(`/organizations/${organization.id}/data-imports`)
   await expect(page.getByRole('heading', { name: 'Data imports', exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Data imports', exact: true })).toHaveAttribute('aria-current', 'page')
+  const openNavigation = page.getByRole('button', { name: 'Open workspace navigation', exact: true })
+  await openNavigation.click()
+  const mobileNavigation = page.getByRole('navigation', { name: 'Mobile workspace navigation', exact: true })
+  await expect(mobileNavigation.getByRole('link', { name: 'Data imports', exact: true })).toHaveAttribute('aria-current', 'page')
+  await page.keyboard.press('Escape')
+  await expect(openNavigation).toBeFocused()
   await expect(page.getByText(/maximum .* rows .* columns .* UTF-8 CSV/)).toBeVisible()
   const sourceName = `Reviewed product register ${suffix}`
   await page.getByRole('button', { name: 'Register an import source', exact: true }).click()
@@ -121,14 +126,16 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
     'sku,name,base_unit,date_marking_type,storage_category,category,classification_profile,classification_source_type,classification_evidence_reference,classification_reason,verified_unit,source_note',
     `${sku},${untrustedProductName},BOX,BEST_BEFORE,AMBIENT,BAKERY,PACKAGED_SHELF_STABLE_DRY_BAKERY,ORIGINAL_PACKAGE,package:${suffix},Reviewed original package label,EA,Keep for source audit`,
   ].join('\r\n')
-  await page.getByLabel('CSV file').setInputFiles({
+  await page.getByLabel('CSV file to upload', { exact: true }).setInputFiles({
     name: 'reviewed-products.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8'),
   })
   await expect(page.getByText('reviewed-products.csv', { exact: false })).toBeVisible()
   await page.getByLabel('CSV delimiter').selectOption('COMMA')
   await uploadAndInspect(page)
 
-  await expect(page.getByRole('heading', { name: 'Column mapping', exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(page.getByRole('heading', { name: 'Column mapping', exact: true, level: 3 })).toBeVisible({ timeout: 30000 })
+  const checkpoints = page.getByRole('region', { name: 'Run checkpoints' })
+  await expect(checkpoints.getByText('Ready to map')).toBeVisible()
   await expect(page.getByLabel('Canonical target').nth(0)).toHaveValue('sku')
   await expect(page.getByLabel('Canonical target').nth(1)).toHaveValue('name')
   await expect(page.getByLabel('Canonical target').nth(10)).toHaveValue('')
@@ -136,10 +143,13 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   await page.getByLabel('Canonical target').nth(11).selectOption('__ignore')
   await page.getByRole('button', { name: 'Save mapping', exact: true }).click()
   await expect(page.getByText('MAPPED', { exact: true })).toBeVisible()
+  await expect(checkpoints.getByText('Ready to validate')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Validate import', exact: true })).toBeEnabled()
 
   await page.getByRole('button', { name: 'Validate import', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Validation issues', exact: true })).toBeVisible({ timeout: 95000 })
   await expect(page.getByText('QUANTITY_FORMAT_INVALID', { exact: true })).toBeVisible()
+  await expect(checkpoints.getByText('Blocked by validation issues')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create exact preview', exact: true })).toBeDisabled()
   await page.getByLabel('Canonical target').nth(2).selectOption('__ignore')
   await page.getByLabel('Canonical target').nth(10).selectOption('base_unit')
@@ -148,6 +158,8 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   await page.getByRole('button', { name: 'Validate import', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Validation issues', exact: true })).toBeVisible({ timeout: 95000 })
   await expect(page.getByText('PRODUCT_OPERATOR_CONFIRMATION_REQUIRED', { exact: true })).toBeVisible()
+  await expect(checkpoints.getByText('Ready to create')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create exact preview', exact: true })).toBeEnabled()
   await page.getByRole('textbox', { name: 'Issue code', exact: true }).fill('PRODUCT_OPERATOR_CONFIRMATION_REQUIRED')
   await page.getByRole('combobox', { name: 'Severity', exact: true }).selectOption('WARNING')
   await page.getByRole('spinbutton', { name: 'Source row', exact: true }).fill('1')
@@ -162,6 +174,8 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
 
   await page.getByRole('button', { name: 'Create exact preview', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Review exact preview', exact: true })).toBeVisible({ timeout: 95000 })
+  await expect(checkpoints.getByText('Exact preview available')).toBeVisible()
+  await expect(checkpoints.getByText('Exact preview awaits review')).toBeVisible()
   const exactPreview = page.getByRole('region', { name: 'Review exact preview', exact: true })
   await expect(exactPreview.getByText(sku, { exact: true })).toBeVisible()
   await expect(exactPreview.locator('img')).toHaveCount(0)
@@ -173,6 +187,7 @@ test('owner reviews a UTF-8 product import through validation, exact preview and
   await expect(page.getByText('READY_TO_COMMIT', { exact: true })).toBeVisible({ timeout: 30000 })
   await page.reload()
   await expect(page.getByText('READY_TO_COMMIT', { exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Run checkpoints' }).getByText('Ready for exact activation review')).toBeVisible()
   await expect(page.getByRole('region', { name: 'Saved scope and source' })).toContainText('mapping r2')
   await page.getByLabel(/I reviewed the confirmed manifest/).check()
   const runId = new URL(page.url()).pathname.split('/').at(-1)!
@@ -551,10 +566,10 @@ async function prepareImport(page: Page, organizationId: string, dataset: string
   await page.getByLabel('Import type').selectOption(dataset)
   if (storeId) await page.getByLabel('Authorized active store', { exact: true }).selectOption(storeId)
   await page.getByLabel('Import source').selectOption({ label: `${sourceName} · SPREADSHEET` })
-  await page.getByLabel('CSV file').setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
+  await page.getByLabel('CSV file to upload', { exact: true }).setInputFiles({ name: filename, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') })
   await page.getByLabel('CSV delimiter').selectOption('COMMA')
   await uploadAndInspect(page)
-  await expect(page.getByRole('heading', { name: 'Column mapping', exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(page.getByRole('heading', { name: 'Column mapping', exact: true, level: 3 })).toBeVisible({ timeout: 30000 })
   const dateFormat = page.locator('label').filter({ hasText: 'Date format' }).locator('select')
   if (['LOTS', 'DAILY_SALES', 'AVAILABILITY', 'OPENING_STOCK'].includes(dataset)) {
     await expect(dateFormat).toHaveCount(1)
@@ -692,7 +707,7 @@ async function inviteStoreApprover(owner: { context: BrowserContext, email: stri
   await ownerPage.getByRole('checkbox', { name: 'I independently verified' }).check()
   await ownerPage.getByLabel('Reason for access change').fill('Verified the signed-in approver identity independently')
   await clickWhenAdmitted(ownerPage, ownerPage.getByRole('button', { name: 'Apply access change', exact: true }),
-    ownerPage.getByRole('status').filter({ hasText: 'Access change saved.' }))
+    ownerPage.getByText(`Membership approved for ${approver.email}. Current store access is shown in the refreshed table.`, { exact: true }))
   await expect.poll(async () => (await approver.context.request.get(`/api/v1/organizations/${organizationId}`)).status()).toBe(200)
   await approverPage.goto('/account')
   await approverPage.getByLabel('Organization', { exact: true }).selectOption(organizationId)

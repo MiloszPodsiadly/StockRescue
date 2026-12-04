@@ -103,6 +103,11 @@ def main():
         help="build an isolated Compose project and run only the scheduled lane configuration browser test",
     )
     isolated_e2e.add_argument(
+        "--store-configuration-e2e-only",
+        action="store_true",
+        help="build an isolated Compose project and run the store, zone archive and operational configuration browser tests",
+    )
+    isolated_e2e.add_argument(
         "--browser-suite-only",
         action="store_true",
         help="build an isolated Compose project and run the full non-cold-start browser suite",
@@ -118,11 +123,33 @@ def main():
         help="build an isolated Compose project and run only the stock transfer browser journey",
     )
     isolated_e2e.add_argument(
+        "--staff-access-e2e-only",
+        action="store_true",
+        help="build an isolated Compose project and run only the staff invitation and access browser journey",
+    )
+    isolated_e2e.add_argument(
+        "--operator-journey-e2e-only",
+        action="store_true",
+        help="build an isolated Compose project and run only the organization operator browser journey",
+    )
+    isolated_e2e.add_argument(
+        "--catalog-e2e-only",
+        nargs="?",
+        const="all",
+        choices=("all", "recovery"),
+        help="build an isolated Compose project and run catalog browser workflows (all or the loss-of-acknowledgement recovery scenario)",
+    )
+    isolated_e2e.add_argument(
         "--data-import-e2e-only",
         nargs="?",
         const="all",
         choices=("all", "product-recovery", "complete-store"),
         help="build an isolated Compose project and run data-import browser workflows (all, product-recovery, or complete-store)",
+    )
+    isolated_e2e.add_argument(
+        "--data-import-upload-recovery-e2e-only",
+        action="store_true",
+        help="build an isolated Compose project and run only the upload-intent response-loss browser recovery test",
     )
     parser.add_argument(
         "--data-import-backup-restore",
@@ -1631,8 +1658,10 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
         )
 
         if (arguments.inventory_recovery_e2e_only or arguments.operational_configuration_e2e_only
-                or arguments.browser_suite_only or arguments.inventory_ledger_e2e_only or arguments.transfer_e2e_only
-                or arguments.data_import_e2e_only):
+                or arguments.store_configuration_e2e_only or arguments.browser_suite_only
+                or arguments.inventory_ledger_e2e_only or arguments.transfer_e2e_only or arguments.staff_access_e2e_only
+                or arguments.operator_journey_e2e_only or arguments.catalog_e2e_only
+                or arguments.data_import_e2e_only or arguments.data_import_upload_recovery_e2e_only):
             run("up", "--build", "-d", "--wait", "--wait-timeout", "180")
             require(
                 json.loads(wait_for("/api/health/readiness", 200))["status"] == "UP",
@@ -1644,6 +1673,20 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
             )
             if arguments.transfer_e2e_only:
                 browser_tests = ["e2e/transfers.spec.ts"]
+            elif arguments.staff_access_e2e_only:
+                browser_tests = ["e2e/staff-access.spec.ts"]
+            elif arguments.operator_journey_e2e_only:
+                browser_tests = ["e2e/operator-journey.spec.ts"]
+            elif arguments.catalog_e2e_only == "recovery":
+                browser_tests = ["e2e/catalog.spec.ts", "--grep", "owner preserves original labels and independent sources"]
+            elif arguments.catalog_e2e_only:
+                browser_tests = ["e2e/catalog.spec.ts"]
+            elif arguments.data_import_upload_recovery_e2e_only:
+                browser_tests = [
+                    "e2e/data-imports.spec.ts",
+                    "--grep",
+                    "upload intent recovers the same server-accepted file",
+                ]
             elif arguments.data_import_e2e_only == "product-recovery":
                 browser_tests = ["e2e/data-imports.spec.ts", "--grep", "owner reviews a UTF-8 product import"]
             elif arguments.data_import_e2e_only == "complete-store":
@@ -1652,6 +1695,12 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
                 browser_tests = ["e2e/data-imports.spec.ts"]
             elif arguments.inventory_ledger_e2e_only:
                 browser_tests = ["e2e/inventory.spec.ts"]
+            elif arguments.store_configuration_e2e_only:
+                browser_tests = [
+                    "e2e/stores.spec.ts",
+                    "e2e/zone-archive.spec.ts",
+                    "e2e/operational-configuration.spec.ts",
+                ]
             elif arguments.browser_suite_only:
                 browser_tests = ["--grep-invert", "cold-start"]
             elif arguments.operational_configuration_e2e_only:
@@ -1673,10 +1722,20 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
             print(
                 "PASS: isolated stock transfer browser journey"
                 if arguments.transfer_e2e_only
+                else "PASS: isolated staff invitation and access browser journey"
+                if arguments.staff_access_e2e_only
+                else "PASS: isolated organization operator browser journey"
+                if arguments.operator_journey_e2e_only
+                else "PASS: isolated catalog browser workflows"
+                if arguments.catalog_e2e_only
+                else "PASS: isolated data import upload recovery browser test"
+                if arguments.data_import_upload_recovery_e2e_only
                 else "PASS: isolated data import browser workflows"
                 if arguments.data_import_e2e_only
                 else "PASS: isolated inventory ledger browser test"
                 if arguments.inventory_ledger_e2e_only
+                else "PASS: isolated store, zone archive and operational configuration browser tests"
+                if arguments.store_configuration_e2e_only
                 else "PASS: full isolated browser suite"
                 if arguments.browser_suite_only
                 else "PASS: isolated scheduled lane configuration browser test"

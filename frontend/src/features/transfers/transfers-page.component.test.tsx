@@ -1532,6 +1532,9 @@ it('renders one queue card using the newest summary returned by different store 
   expect(cards).toHaveLength(1)
   expect(cards[0]).toHaveTextContent('Partially received')
   expect(cards[0]).not.toHaveTextContent('In transit')
+  const overview = within(queue).getByLabelText('Loaded transfer overview')
+  expect(overview).toHaveTextContent('Loaded records1')
+  expect(overview).toHaveTextContent('Open transfer records1')
 })
 
 it('does not request exhausted stores again when queue, transit and evidence pages continue', async () => {
@@ -1629,6 +1632,9 @@ it('keeps store search available after no matches and restores the transfer queu
   renderTransfersWorkspace()
 
   expect(await screen.findByText(/Transfer transfer-visible/)).toBeInTheDocument()
+  const status = screen.getByLabelText('Transfer status')
+  await user.selectOptions(status, 'IN_TRANSIT')
+  expect(status).toHaveValue('IN_TRANSIT')
   const search = screen.getByRole('searchbox', { name: 'Find a store' })
   await user.type(search, 'unmatched')
   expect(await screen.findByRole('heading', { name: 'No accessible stores match this search' })).toBeInTheDocument()
@@ -1638,6 +1644,11 @@ it('keeps store search available after no matches and restores the transfer queu
   await user.click(screen.getByRole('button', { name: 'Clear search' }))
   expect(await screen.findByText(/Transfer transfer-visible/)).toBeInTheDocument()
   expect(apiMocks.queue).toHaveBeenCalledWith(orgId, 'source', '', expect.any(AbortSignal), null, 50)
+
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(status).toHaveValue('')
+  expect(screen.getByRole('searchbox', { name: 'Find a store' })).toHaveValue('')
+  await waitFor(() => expect(apiMocks.queue).toHaveBeenCalledWith(orgId, 'source', '', expect.any(AbortSignal), null, 50))
 })
 
 it('keeps store pagination and search recovery reachable when an empty page has more results', async () => {
@@ -2416,7 +2427,7 @@ it('appends the next custody and reconciliation pages without replacing the firs
   expect(screen.getByText(/First custody entry/)).toBeInTheDocument()
   expect(screen.getAllByText('Physical receipt time:')).toHaveLength(2)
   expect(screen.getByText('Not available')).toBeInTheDocument()
-  expect(document.querySelectorAll('time[dateTime="2026-11-20T11:30:00Z"]')).toHaveLength(1)
+  expect(document.querySelectorAll('time[dateTime="2026-11-20T11:30:00Z"]')).toHaveLength(2)
   expect(screen.getAllByText('Recorded at:')).toHaveLength(3)
 
   expect(await screen.findByText(/case:first/)).toBeInTheDocument()

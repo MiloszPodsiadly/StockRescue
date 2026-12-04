@@ -89,7 +89,9 @@ test('reviews zone impact before permanent archival and preserves future revisio
     expect(afterCancellation.items).toHaveLength(2)
     expect(afterCancellation.items.find(revision => revision.id === scheduled?.id)?.cancellation).not.toBeNull()
     await page.goto(laneUiPath)
-    await expect(page.getByText('INACTIVE', { exact: true })).toBeVisible()
+    const laneSummary = page.getByRole('region', { name: 'Lane configuration summary', exact: true })
+    await expect(laneSummary.getByText('INACTIVE', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Configuration status: INACTIVE', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   } finally { await context.close() }
 })

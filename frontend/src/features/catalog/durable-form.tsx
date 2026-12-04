@@ -60,7 +60,7 @@ export function DurableForm<Body, Result>({ title, submitLabel, prepare, execute
     } catch (error) { if (!tenant().aborted) setRefreshError(error) }
     finally { setRefreshing(false) }
   }
-  return <form aria-label={title} className="space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-7" onSubmit={event => {
+  return <form aria-label={title} className="catalog-durable-form space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-7" onSubmit={event => {
     event.preventDefault()
     if (frozen || !canSubmit || (confirmation && !reviewed)) return
     const body = prepare(); setSubmitted(body); onLock?.(true); action.mutate(body)
@@ -72,10 +72,10 @@ export function DurableForm<Body, Result>({ title, submitLabel, prepare, execute
     {confirmed && <p role="status">The server confirmed this change.{refreshFailed && ' The view could not refresh. Refresh the confirmed result without submitting again.'}</p>}
     {refreshError !== null && <p role="alert">{errorMessage(refreshError)}</p>}
     <div className="flex flex-wrap gap-3">
-      {!submitted && !confirmed && <Button type="submit" disabled={!canSubmit || action.isPending || refreshing || Boolean(confirmation && !reviewed)}>{action.isPending ? 'Saving…' : submitLabel}</Button>}
+      {!submitted && !confirmed && <Button type="submit" disabled={!canSubmit || refreshing || Boolean(confirmation && !reviewed)} busy={action.isPending}>{action.isPending ? 'Saving…' : submitLabel}</Button>}
       {!frozen && onCancel && <Button type="button" variant="outline" onClick={onCancel}>Cancel editing</Button>}
-      {submitted !== null && !confirmed && !conflict && !denied && <Button type="button" disabled={action.isPending || refreshing} onClick={() => { action.mutate(submitted) }}>{action.isPending ? 'Confirming change…' : 'Retry same request'}</Button>}
-      {(conflict || denied || refreshFailed) && <Button type="button" variant="outline" disabled={action.isPending || refreshing} onClick={() => { void refresh() }}>{refreshing ? 'Refreshing saved values…' : confirmed ? 'Refresh confirmed result' : 'Refresh saved values'}</Button>}
+      {submitted !== null && !confirmed && !conflict && !denied && <Button type="button" busy={action.isPending} disabled={refreshing} onClick={() => { action.mutate(submitted) }}>{action.isPending ? 'Confirming change…' : 'Retry same request'}</Button>}
+      {(conflict || denied || refreshFailed) && <Button type="button" variant="outline" busy={refreshing} disabled={action.isPending} onClick={() => { void refresh() }}>{refreshing ? 'Refreshing saved values…' : confirmed ? 'Refresh confirmed result' : 'Refresh saved values'}</Button>}
     </div>
   </form>
 }

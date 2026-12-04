@@ -9,6 +9,7 @@ type InventoryCommand = components['schemas']['InventoryCommandResponse']
 type InventoryPosition = components['schemas']['StockSnapshotResponse']
 
 test('store operators can read and acknowledge a committed inventory result after their write access is downgraded', async ({ browser }) => {
+  test.skip(process.env.GITHUB_ACTIONS === 'true', 'Run this recovery scenario locally with --inventory-recovery-e2e-only.')
   test.setTimeout(120000)
   const owner = await account(browser)
   const operator = await account(browser)

@@ -102,6 +102,24 @@ it('requires review instead of rebasing a zone edit over a concurrent lane versi
   expect(api.updateLane).not.toHaveBeenCalled()
 })
 
+it('shows zone evidence, exact current cost and only the future schedules on the loaded history page', async () => {
+  const currentCost = { ...scheduledRevision, id: 'revision-current', revision: 2, effectiveAt: '2026-10-01T00:00:00Z',
+    validUntil: '2030-01-01T00:00:00Z', costAmount: '12.3400', currencyCode: 'PLN', durationMinutes: 42 }
+  api.getLane.mockResolvedValue({ ...lane(3), status: 'CONFIGURED', missing: [], currentCost })
+  api.laneHistory.mockResolvedValue(history(scheduledRevision))
+  renderPage()
+
+  const summary = await screen.findByRole('region', { name: 'Lane configuration summary' })
+  expect(summary).toHaveTextContent('Confirmed by current server status')
+  expect(summary).toHaveTextContent('north-ambient')
+  expect(summary).toHaveTextContent('south-ambient')
+  expect(summary).toHaveTextContent('12.3400 PLN')
+  expect(summary).toHaveTextContent('42 minutes')
+  expect(screen.getByLabelText('Upcoming schedule summary')).toHaveTextContent('1 on this page')
+  expect(await screen.findByRole('heading', { name: /^Revision 3$/ })).toBeInTheDocument()
+  expect(screen.getByText('Scheduled future revision')).toBeInTheDocument()
+})
+
 it('keeps reconciled cancellation data when an older lane and history read finishes late', async () => {
   const staleLane = Promise.withResolvers<Lane>()
   const staleHistory = Promise.withResolvers<ReturnType<typeof history>>()

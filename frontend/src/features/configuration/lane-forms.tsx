@@ -17,7 +17,7 @@ export function LaneSetupForm({ organizationId, lane, draft, saving, onSubmit }:
   const [destinationZone, setDestinationZone] = useState(draft?.destinationZoneId ?? lane?.destinationZoneId ?? '')
   const [active, setActive] = useState(draft?.active ?? lane?.active ?? true)
   const [reason, setReason] = useState(draft?.reason ?? '')
-  return <form className={panelClass} onSubmit={event => {
+  return <form aria-label={lane ? 'Edit lane configuration' : 'Create a transport lane'} className={`${panelClass} min-w-0 shadow-sm`} onSubmit={event => {
     event.preventDefault()
     if (saving) return
     onSubmit(lane ? { originZoneId: active ? originZone : lane.originZoneId ?? undefined, destinationZoneId: active ? destinationZone : lane.destinationZoneId ?? undefined, active, version: lane.version, reason } : { originStoreId: origin, destinationStoreId: destination, originZoneId: originZone, destinationZoneId: destinationZone, reason })
@@ -50,7 +50,7 @@ export function CostRevisionForm({ lane, codes, saving, onSubmit }: { lane: Lane
   const [scheduled, setScheduled] = useState(false)
   const [effectiveAt, setEffectiveAt] = useState('')
   const [reason, setReason] = useState('')
-  return <form className={panelClass} onSubmit={event => {
+  return <form aria-label="Approve a new cost revision" className={`${panelClass} min-w-0 shadow-sm`} onSubmit={event => {
     event.preventDefault()
     if (saving) return
     onSubmit({ laneVersion: lane.version, expectedRevision: lane.latestRevision, costAmount: amount, currencyCode: currency, durationMinutes: Number(duration), ...(scheduled ? { effectiveAt: new Date(`${effectiveAt}Z`).toISOString() } : {}), reason })

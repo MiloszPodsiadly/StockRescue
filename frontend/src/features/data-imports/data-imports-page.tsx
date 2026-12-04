@@ -15,6 +15,7 @@ import {
 import { OrganizationPage } from '../organizations/organization-page'
 import { useOrganization } from '../organizations/organization-context'
 import { useTenantKey, useTenantRequests } from '../organizations/tenant-requests'
+import { CsvFileDropzone } from './csv-file-dropzone'
 import {
   type DataImportSource, type DataImportTemplate, type ImportDataset, type ImportRunStatus,
   listImportRuns, listImportSources, getImportTemplate, registerImportSource, uploadImportCsv,
@@ -22,6 +23,18 @@ import {
 import { formatImportKind, importDatasets, isImportSourceInScope, isStoreScoped } from './data-import-utils'
 
 const sourceKinds = ['POS', 'ERP', 'SPREADSHEET', 'MANUAL_EXPORT', 'OTHER'] as const
+
+type UploadSubmission = Readonly<{
+  actorId: string
+  organizationId: string
+  sourceId: string
+  dataset: ImportDataset
+  storeId: string | null
+  delimiter: 'COMMA' | 'SEMICOLON'
+  file: File
+  maximumUploadBytes: number
+  signal: AbortSignal
+}>
 
 export function DataImportsPage() {
   const { organizationId } = useParams({ strict: false })
@@ -115,14 +128,19 @@ function DataImportWorkspace({ organizationId }: { organizationId: string }) {
   const uploadLock = useRef(false)
   const upload = useMutation({
     retry: false,
-    mutationFn: async () => {
-      if (!template.data || !file || !sourceId) throw new Error('Choose a source and CSV file first.')
-      if (file.size > (template.data.maximumUploadBytes ?? 0)) throw new Error('The selected file exceeds the server upload limit shown above.')
-      if (isStoreScoped(dataset) && !storeId) throw new Error('Choose an authorized active store.')
-      const prepared = await prepareImportUpload(file, {
-        actorId, organizationId, sourceId, dataset, storeId: storeId || null, delimiter, filename: file.name,
+    mutationFn: async (submission: UploadSubmission) => {
+      if (submission.file.size > submission.maximumUploadBytes) throw new Error('The selected file exceeds the server upload limit shown above.')
+      if (isStoreScoped(submission.dataset) && !submission.storeId) throw new Error('Choose an authorized active store.')
+      const prepared = await prepareImportUpload(submission.file, {
+        actorId: submission.actorId,
+        organizationId: submission.organizationId,
+        sourceId: submission.sourceId,
+        dataset: submission.dataset,
+        storeId: submission.storeId,
+        delimiter: submission.delimiter,
+        filename: submission.file.name,
       })
-      const savedIntent = readImportUploadIntent(actorId, organizationId)
+      const savedIntent = readImportUploadIntent(submission.actorId, submission.organizationId)
       let intent = savedIntent
       if (intent) {
         if (!matchesImportUploadIntent(intent, prepared)) {
@@ -134,29 +152,50 @@ function DataImportWorkspace({ organizationId }: { organizationId: string }) {
       }
       saveImportUploadIntent(intent)
       setRecoveryIntent(intent)
-      const result = await uploadImportCsv(organizationId, {
-        requestId: intent.requestId, sourceId, dataset, ...(storeId ? { storeId } : {}),
-        filename: file.name, delimiter, content: prepared.content,
-      }, tenantRequest())
+      const result = await uploadImportCsv(submission.organizationId, {
+        requestId: intent.requestId,
+        sourceId: prepared.sourceId,
+        dataset: prepared.dataset,
+        ...(prepared.storeId ? { storeId: prepared.storeId } : {}),
+        filename: prepared.filename,
+        delimiter: prepared.delimiter,
+        content: prepared.content,
+      }, submission.signal)
       if (!result.run?.runId) throw new UploadOutcomeUnknownError()
-      return { result, requestId: intent.requestId }
+      return {
+        result,
+        requestId: intent.requestId,
+        actorId: submission.actorId,
+        organizationId: submission.organizationId,
+      }
     },
-    onSuccess: async ({ result, requestId }) => {
+    onSuccess: async ({ result, requestId, actorId: submittedActorId, organizationId: submittedOrganizationId }) => {
       const runId = result.run?.runId
       if (runId) {
-        clearImportUploadIntent(actorId, organizationId, requestId)
+        clearImportUploadIntent(submittedActorId, submittedOrganizationId, requestId)
         setRecoveryIntent(null)
         await client.invalidateQueries({ queryKey: [...tenantKey, 'data-import-runs'] })
-        await navigate({ to: '/organizations/$organizationId/data-imports/runs/$runId', params: { organizationId, runId } })
+        await navigate({ to: '/organizations/$organizationId/data-imports/runs/$runId', params: { organizationId: submittedOrganizationId, runId } })
       }
     },
   })
 
   function submitUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (uploadLock.current || upload.isPending) return
+    if (uploadLock.current || upload.isPending || !file || !sourceId || !template.data) return
     uploadLock.current = true
-    void upload.mutateAsync().catch(() => undefined).finally(() => { uploadLock.current = false })
+    const submission: UploadSubmission = Object.freeze({
+      actorId,
+      organizationId,
+      sourceId,
+      dataset,
+      storeId: storeId || null,
+      delimiter,
+      file,
+      maximumUploadBytes: template.data.maximumUploadBytes ?? 0,
+      signal: tenantRequest(),
+    })
+    void upload.mutateAsync(submission).catch(() => undefined).finally(() => { uploadLock.current = false })
   }
 
   function startNewUpload() {
@@ -190,9 +229,9 @@ function DataImportWorkspace({ organizationId }: { organizationId: string }) {
     <section aria-labelledby="new-import-heading" className="space-y-6 rounded-2xl border border-border bg-card p-5 sm:p-7">
       <div><h3 id="new-import-heading" className="text-xl font-semibold">Start an import</h3><p className="mt-2 text-sm text-muted-foreground">The server saves the file and its structural scan before column mapping begins.</p></div>
       <div className="grid gap-5 sm:grid-cols-2">
-        <label className="text-sm font-medium">Import type<select value={dataset} onChange={event => { changeDataset(event.target.value as ImportDataset) }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base">{importDatasets.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select><span className="mt-2 block font-normal text-muted-foreground">{selectedDataset.description}</span></label>
-        {isStoreScoped(dataset) && <div className="space-y-2"><label htmlFor="import-store" className="text-sm font-medium">Authorized active store</label><select id="import-store" value={storeId} onChange={event => { setStoreId(event.target.value); setSourceId('') }} className="block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base"><option value="">Choose a store</option>{(stores.data?.items ?? []).map(store => <option key={store.id} value={store.id}>{store.name} · {store.code}</option>)}{savedStoreUnavailable && <option value={recoveryIntent!.storeId!}>Saved store (server access will be checked)</option>}</select>{stores.isError && <p role="alert" className="text-sm text-destructive">{errorMessage(stores.error)}</p>}{storeOffset > 0 && <Button type="button" variant="link" className="px-0" onClick={() => { setStoreOffset(Math.max(0, storeOffset - 25)) }}>Previous stores</Button>}{stores.data?.hasMore && <Button type="button" variant="link" className="px-0" onClick={() => { setStoreOffset(storeOffset + 25) }}>Load more authorized stores</Button>}</div>}
-        <label className="text-sm font-medium">Import source<select value={sourceId} onChange={event => { setSourceId(event.target.value) }} disabled={isStoreScoped(dataset) && !storeId} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base"><option value="">Choose a registered source</option>{visibleSources.map(source => <option key={source.id} value={source.id}>{source.displayName} · {source.kind}</option>)}{savedSourceUnavailable && <option value={recoveryIntent!.sourceId}>Saved source (server access will be checked)</option>}</select><span className="mt-2 block font-normal text-muted-foreground">Sources are bound to their organization or assigned store.</span></label>
+        <label className="text-sm font-medium">Import type<select value={dataset} onChange={event => { changeDataset(event.target.value as ImportDataset) }} disabled={upload.isPending} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base">{importDatasets.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select><span className="mt-2 block font-normal text-muted-foreground">{selectedDataset.description}</span></label>
+        {isStoreScoped(dataset) && <div className="space-y-2"><label htmlFor="import-store" className="text-sm font-medium">Authorized active store</label><select id="import-store" value={storeId} disabled={upload.isPending} onChange={event => { setStoreId(event.target.value); setSourceId('') }} className="block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base"><option value="">Choose a store</option>{(stores.data?.items ?? []).map(store => <option key={store.id} value={store.id}>{store.name} · {store.code}</option>)}{savedStoreUnavailable && <option value={recoveryIntent!.storeId!}>Saved store (server access will be checked)</option>}</select>{stores.isError && <p role="alert" className="text-sm text-destructive">{errorMessage(stores.error)}</p>}{storeOffset > 0 && <Button type="button" variant="link" className="px-0" disabled={upload.isPending} onClick={() => { setStoreOffset(Math.max(0, storeOffset - 25)) }}>Previous stores</Button>}{stores.data?.hasMore && <Button type="button" variant="link" className="px-0" disabled={upload.isPending} onClick={() => { setStoreOffset(storeOffset + 25) }}>Load more authorized stores</Button>}</div>}
+        <label className="text-sm font-medium">Import source<select value={sourceId} onChange={event => { setSourceId(event.target.value) }} disabled={upload.isPending || (isStoreScoped(dataset) && !storeId)} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base"><option value="">Choose a registered source</option>{visibleSources.map(source => <option key={source.id} value={source.id}>{source.displayName} · {source.kind}</option>)}{savedSourceUnavailable && <option value={recoveryIntent!.sourceId}>Saved source (server access will be checked)</option>}</select><span className="mt-2 block font-normal text-muted-foreground">Sources are bound to their organization or assigned store.</span></label>
       </div>
       {sources.isError && <p role="alert" className="text-sm text-destructive">Import sources could not be loaded. {errorMessage(sources.error)}</p>}
       {visibleSources.length === 0 && !sources.isPending && <div className="rounded-xl border border-dashed border-border p-4"><p className="text-sm">No registered source is available for this scope.</p>{canManageImports && (!isStoreScoped(dataset) || storeId) ? <Button type="button" variant="outline" className="mt-3" onClick={() => { setShowSourceForm(value => !value) }}>{showSourceForm ? 'Close source form' : 'Register an import source'}</Button> : <p className="mt-2 text-sm text-muted-foreground">{isStoreScoped(dataset) && !storeId ? 'Choose an authorized active store to see or register a store-scoped source.' : 'Ask an Org Admin to register the source for this organization or store.'}</p>}</div>}
@@ -216,9 +255,12 @@ function DataImportWorkspace({ organizationId }: { organizationId: string }) {
 
       {recoveryIntent && !upload.isPending && canUpload && <div role="region" aria-label="Saved upload recovery" className="space-y-3 rounded-xl border border-border p-4"><h4 className="font-semibold">{uploadRecoveryTitle(upload.error)}</h4><p className="text-sm text-muted-foreground">{uploadRecoveryDescription(upload.error)}</p><Button type="button" variant="outline" onClick={startNewUpload}>Discard saved request and start a new upload</Button></div>}
       {canUpload ? <form className="grid gap-5 border-t border-border pt-6 sm:grid-cols-2" onSubmit={submitUpload}>
-        <label className="text-sm font-medium">CSV file<input type="file" accept=".csv,text/csv" required onChange={event => { setFile(event.target.files?.[0] ?? null) }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2 text-base file:mr-3 file:rounded-lg file:border-0 file:bg-muted file:px-3 file:py-1.5" /><span className="mt-2 block font-normal text-muted-foreground">Raw file contents are sent to the server and are not stored in browser storage.</span></label>
-        <label className="text-sm font-medium">CSV delimiter<select value={delimiter} onChange={event => { setDelimiter(event.target.value as 'COMMA' | 'SEMICOLON') }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base"><option value="COMMA">Comma (,)</option><option value="SEMICOLON">Semicolon (;)</option></select><span className="mt-2 block font-normal text-muted-foreground">Encoding must be UTF-8. The server checks structure and row limits.</span></label>
-        {file && template.data && <p className="sm:col-span-2 text-sm" role="status">{file.name} · {formatBytes(file.size)}{file.size > (template.data.maximumUploadBytes ?? 0) ? ' · exceeds the server limit' : ''}</p>}
+        <div className="space-y-2">
+          <CsvFileDropzone file={file} onFile={setFile} disabled={upload.isPending} />
+          <p className="text-sm text-muted-foreground">Raw file contents are sent to the server and are not stored in browser storage.</p>
+          {file && template.data && <p className="text-sm" role="status">{file.name} · {formatBytes(file.size)}{file.size > (template.data.maximumUploadBytes ?? 0) ? ' · exceeds the server limit' : ''}</p>}
+        </div>
+        <label className="text-sm font-medium">CSV delimiter<select value={delimiter} disabled={upload.isPending} onChange={event => { setDelimiter(event.target.value as 'COMMA' | 'SEMICOLON') }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-4 py-2.5 text-base"><option value="COMMA">Comma (,)</option><option value="SEMICOLON">Semicolon (;)</option></select><span className="mt-2 block font-normal text-muted-foreground">Encoding must be UTF-8. The server checks structure and row limits.</span></label>
         <div className="flex flex-wrap items-center gap-3 sm:col-span-2"><Button type="submit" disabled={upload.isPending || !template.data || !sourceId || !file || file.size > (template.data?.maximumUploadBytes ?? 0) || (isStoreScoped(dataset) && !storeId)}>{upload.isPending ? 'Uploading and scanning…' : recoveryIntent ? 'Check or resume saved upload' : 'Upload and inspect'}</Button>{upload.isPending && <p role="status" className="text-sm text-muted-foreground">Waiting for the server to save the file and finish its structural scan. No estimated percentage is shown.</p>}</div>
         {upload.isError && <p role="alert" className="sm:col-span-2 text-sm text-destructive">{displayError(upload.error)}{recoveryIntent && isUploadOutcomeUncertain(upload.error) && ' The saved request is kept for an explicit exact retry.'}</p>}
       </form> : <p role="status" className="border-t border-border pt-6 text-sm text-muted-foreground">This account can review imports but cannot upload data for the selected scope. Ask an authorized store operator or Org Admin to continue.</p>}
@@ -232,6 +274,7 @@ function DataImportWorkspace({ organizationId }: { organizationId: string }) {
         <label className="text-sm font-medium">Source<select value={sourceFilter} onChange={event => { changeFilter(setSourceFilter, event.target.value) }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2"><option value="">All visible sources</option>{(sources.data?.items ?? []).map(source => <option key={source.id} value={source.id}>{source.displayName}</option>)}</select></label>
         <div><label htmlFor="run-store-filter" className="text-sm font-medium">Authorized store</label><select id="run-store-filter" value={storeFilter} onChange={event => { changeFilter(setStoreFilter, event.target.value) }} className="mt-2 block min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2"><option value="">All visible stores</option>{(stores.data?.items ?? []).map(store => <option key={store.id} value={store.id}>{store.name}</option>)}</select>{((storeOffset > 0) || stores.data?.hasMore) && <nav aria-label="Import store filter pages" className="mt-2 flex flex-wrap gap-2"><Button type="button" variant="link" className="px-0" disabled={storeOffset === 0 || stores.isFetching} onClick={() => { setStoreOffset(Math.max(0, storeOffset - 25)) }}>Previous filter stores</Button><Button type="button" variant="link" className="px-0" disabled={!stores.data?.hasMore || stores.isFetching} onClick={() => { setStoreOffset(storeOffset + 25) }}>Next filter stores</Button></nav>}</div>
       </div>
+      {(datasetFilter || statusFilter || sourceFilter || storeFilter) && <div className="flex justify-end"><Button type="button" variant="outline" disabled={runs.isFetching} onClick={() => { setDatasetFilter(''); setStatusFilter(''); setSourceFilter(''); setStoreFilter(''); setOffset(0) }}>Clear filters</Button></div>}
       {runs.isPending ? <StateMessage state="loading" title="Loading import runs" description="Checking the current server page and filters." />
         : runs.isError ? <div className="space-y-4"><StateMessage state="unavailable" title="Import runs unavailable" description={errorMessage(runs.error)} /><Button variant="outline" onClick={() => { void runs.refetch() }}>Check again</Button></div>
           : runs.data.items?.length === 0 ? <StateMessage state="empty" title="No imports in this view" description="Choose a different filter or start an import above. The list does not include runs outside your current access." />

@@ -40,9 +40,9 @@ test('new owner configures four stores and transport, grants scoped staff access
       await ownerPage.getByLabel('Temperature class').selectOption('AMBIENT')
       await ownerPage.getByRole('button', { name: 'Create zone', exact: true }).click()
       await expect(ownerPage.getByRole('heading', { name: 'Ambient room', exact: true })).toBeVisible()
-      await navigation(ownerPage).getByRole('link', { name: 'Stores', exact: true }).click()
+      await (await navigation(ownerPage)).getByRole('link', { name: 'Stores', exact: true }).click()
     }
-    await navigation(ownerPage).getByRole('link', { name: 'Transport lanes', exact: true }).click()
+    await (await navigation(ownerPage)).getByRole('link', { name: 'Transport lanes', exact: true }).click()
     await ownerPage.getByLabel('Origin store', { exact: true }).selectOption(stores[0].id)
     await ownerPage.getByLabel('Destination store', { exact: true }).selectOption(stores[1].id)
     await ownerPage.getByLabel('Origin zone', { exact: true }).selectOption({ label: 'Ambient room · AMBIENT' })
@@ -50,7 +50,12 @@ test('new owner configures four stores and transport, grants scoped staff access
     await ownerPage.getByLabel('Reason for lane configuration').fill('Approved route for the two stores')
     await ownerPage.getByRole('button', { name: 'Create lane', exact: true }).click()
     await ownerPage.getByRole('link', { name: 'Open saved lane', exact: true }).click()
-    await expect(ownerPage.getByText('Current cost and duration: unavailable.', { exact: true })).toBeVisible()
+    const laneSummary = ownerPage.getByRole('region', { name: 'Lane configuration summary', exact: true })
+    await expect(laneSummary.getByText('UNCONFIGURED', { exact: true })).toBeVisible()
+    for (const label of ['Current effective cost', 'Current journey duration']) {
+      const fact = laneSummary.getByText(label, { exact: true }).locator('..')
+      await expect(fact.getByText('Unavailable', { exact: true })).toBeVisible()
+    }
     for (const amount of ['27.1250', '31.5000']) {
       await ownerPage.getByLabel('Cost amount', { exact: true }).fill(amount)
       await ownerPage.getByLabel('Currency', { exact: true }).selectOption('PLN')
@@ -61,9 +66,9 @@ test('new owner configures four stores and transport, grants scoped staff access
     }
     await expect(ownerPage.getByRole('heading', { name: 'Revision 1', exact: true })).toBeVisible()
     await expect(ownerPage.getByRole('heading', { name: 'Revision 2', exact: true })).toBeVisible()
-    await navigation(ownerPage).getByRole('link', { name: 'Settings', exact: true }).click()
+    await (await navigation(ownerPage)).getByRole('link', { name: 'Settings', exact: true }).click()
     await expect(ownerPage.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
-    await expect(navigation(ownerPage).getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect((await navigation(ownerPage)).getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page')
     await accessibilitySmoke(ownerPage)
     await ownerPage.setViewportSize({ width: 1280, height: 900 })
     await ownerPage.screenshot({ path: '../.tools/screenshots/settings-desktop.png', fullPage: true })
@@ -78,7 +83,8 @@ test('new owner configures four stores and transport, grants scoped staff access
     await createStore(staffPage, `HILL_${suffix.toUpperCase()}`, 'Private hill store')
     const privateStoreHref = await staffPage.getByRole('link', { name: 'Private hill store', exact: true }).getAttribute('href')
 
-    await navigation(ownerPage).getByRole('link', { name: 'Members and access', exact: true }).click()
+    await (await navigation(ownerPage)).getByRole('link', { name: 'Members and access', exact: true }).click()
+    const accessRegion = ownerPage.getByRole('region', { name: 'Members and access', exact: true })
     await ownerPage.getByLabel('Recipient email').fill(staff.email)
     await ownerPage.getByLabel('Initial store (optional)').selectOption(stores[0].id)
     await ownerPage.getByLabel('Initial store role').selectOption('STORE_MANAGER')
@@ -94,7 +100,10 @@ test('new owner configures four stores and transport, grants scoped staff access
     await ownerPage.getByLabel('Verified account reference', { exact: true }).fill(staffReference)
     await ownerPage.getByRole('checkbox', { name: 'I independently verified the intended person and this account reference.' }).check()
     await ownerPage.getByRole('button', { name: 'Apply access change', exact: true }).click()
-    await expect(ownerPage.getByText('Access change saved.', { exact: true })).toBeVisible()
+    await expect(accessRegion.getByText(`Membership approved for ${staff.email}. Current store access is shown in the refreshed table.`, { exact: true })).toBeVisible()
+    const staffMembership = accessRegion.getByRole('table').getByRole('row').filter({ hasText: staff.email })
+    await expect(staffMembership).toContainText('Member')
+    await expect(staffMembership).toContainText(`${stores[0].name} · Store Manager · Active`)
 
     await staffPage.getByRole('link', { name: 'Return to your account', exact: true }).click()
     await staffPage.getByLabel('Organization', { exact: true }).selectOption({ label: organizationA })
@@ -102,26 +111,28 @@ test('new owner configures four stores and transport, grants scoped staff access
     await staffPage.getByRole('link', { name: 'Open stores', exact: true }).click()
     await expect(staffPage.getByRole('heading', { name: stores[0].name, exact: true })).toBeVisible()
     for (const store of stores.slice(1)) await expect(staffPage.getByRole('heading', { name: store.name, exact: true })).toHaveCount(0)
-    await expect(navigation(staffPage).getByRole('link', { name: 'Members and access', exact: true })).toHaveCount(0)
-    await expect(navigation(staffPage).getByRole('link', { name: 'Transport lanes', exact: true })).toHaveCount(0)
+    const staffNavigation = await navigation(staffPage)
+    await expect(staffNavigation.getByRole('link', { name: 'Members and access', exact: true })).toHaveCount(0)
+    await expect(staffNavigation.getByRole('link', { name: 'Transport lanes', exact: true })).toHaveCount(0)
     await staffPage.getByRole('link', { name: stores[0].name, exact: true }).click()
     await expect(staffPage.getByRole('button', { name: 'Edit store', exact: true })).toBeVisible()
     await expect(staffPage.getByRole('button', { name: 'Deactivate store', exact: true })).toHaveCount(0)
     await staffPage.goto(stores[1].href)
     await expect(staffPage.getByRole('heading', { name: 'Store unavailable' })).toBeVisible()
     await expect(staffPage.getByText(stores[1].name, { exact: true })).toHaveCount(0)
-    await navigation(staffPage).getByRole('link', { name: 'Stores', exact: true }).click()
+    await (await navigation(staffPage)).getByRole('link', { name: 'Stores', exact: true }).click()
     await expect(staffPage.getByRole('heading', { name: stores[0].name, exact: true })).toBeVisible()
 
     await manageStaff(ownerPage, staff.email, 'REVOKE', 'Staff assignment ended')
-    await ownerPage.getByRole('checkbox', { name: 'I confirm this access should be revoked.' }).check()
+    await ownerPage.getByRole('checkbox', { name: `I confirm revoking ${staff.email}'s organization membership and its store grants.` }).check()
     await ownerPage.getByRole('button', { name: 'Apply access change', exact: true }).click()
-    await expect(ownerPage.getByText('Access change saved.', { exact: true })).toBeVisible()
+    await expect(accessRegion.getByText(`Membership revoked for ${staff.email}; its store grants were revoked too.`, { exact: true })).toBeVisible()
+    await expect(staffMembership).toContainText('Revoked')
     await staffPage.getByRole('button', { name: 'Reload stores', exact: true }).click()
     await expect(staffPage.getByRole('heading', { name: 'Organization unavailable' })).toBeVisible()
     await expect(staffPage.getByText(stores[0].name, { exact: true })).toHaveCount(0)
     await expect(staffPage.getByRole('heading', { name: organizationA, exact: true })).toHaveCount(0)
-    await staffPage.getByRole('link', { name: 'Your organizations', exact: true }).click()
+    await (await navigation(staffPage)).getByRole('link', { name: 'Account and organizations', exact: true }).click()
     await staffPage.getByLabel('Organization', { exact: true }).selectOption({ label: organizationB })
     await staffPage.getByRole('link', { name: 'Open stores', exact: true }).click()
     await expect(staffPage.getByRole('heading', { name: 'Private hill store', exact: true })).toBeVisible()
@@ -147,7 +158,17 @@ test('new owner configures four stores and transport, grants scoped staff access
   } finally { await ownerContext.close(); await staffContext.close() }
 })
 
-function navigation(page: Page) { return page.getByRole('navigation', { name: 'Workspace navigation', exact: true }) }
+async function navigation(page: Page) {
+  const mobile = page.getByRole('navigation', { name: 'Mobile workspace navigation', exact: true })
+  if (await mobile.isVisible()) return mobile
+  const toggle = page.getByRole('button', { name: 'Open workspace navigation', exact: true })
+  if (await toggle.isVisible()) {
+    await toggle.click()
+    await expect(mobile).toBeVisible()
+    return mobile
+  }
+  return page.getByRole('navigation', { name: 'Workspace navigation', exact: true })
+}
 async function createOrganization(page: Page, name: string) {
   await page.getByLabel('Organization name', { exact: true }).fill(name)
   await page.getByRole('button', { name: 'Create organization', exact: true }).click()
@@ -180,7 +201,7 @@ async function registerAndSignIn(page: Page, credentials: { email: string, passw
 }
 async function signIn(page: Page, credentials: { email: string, password: string }) {
   await page.getByLabel('Email address').fill(credentials.email)
-  await clickWhenAdmitted(page, page.getByRole('button', { name: 'Sign in', exact: true }), page.getByRole('heading', { name: "You're signed in.", exact: true }), async () => { await page.getByLabel('Password', { exact: true }).fill(credentials.password) })
+  await clickWhenAdmitted(page, page.getByRole('button', { name: 'Sign in', exact: true }), page.getByRole('heading', { name: 'Choose where to work.', exact: true }), async () => { await page.getByLabel('Password', { exact: true }).fill(credentials.password) })
 }
 async function accessibilitySmoke(page: Page) {
   await expect(page.getByRole('main')).toHaveCount(1)

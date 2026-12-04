@@ -14,10 +14,14 @@ type Zone = components['schemas']['ZoneResponse']
 type Sources = components['schemas']['SourceTracePage']
 type Member = components['schemas']['MemberResponse']
 
+test.use({ trace: 'retain-on-failure' })
+
+test.describe('Catalog evidence recovery', () => {
 test('owner preserves original labels and independent sources, reviews safety evidence and recovers a lost acknowledgement across a restart', async ({ browser }) => {
   test.setTimeout(150000)
   const owner = await account(browser)
   const organization = await write<{ id: string }>(owner.context, '/api/v1/organizations', { requestId: randomUUID(), name: `Catalog cooperative ${randomUUID().slice(0, 8)}` }, 201)
+  await write(owner.context, '/api/v1/auth/active-organization', { organizationId: organization.id }, 200)
   const base = `/api/v1/organizations/${organization.id}`
   const store = await write<Store>(owner.context, `${base}/stores`, { requestId: randomUUID(), code: 'NORTH', name: 'Catalog North store', zoneId: 'Europe/Warsaw' }, 201)
   const zone = await write<Zone>(owner.context, `${base}/stores/${store.id}/storage-zones`, { name: 'Ambient room', temperatureClass: 'AMBIENT' }, 201)
@@ -28,7 +32,7 @@ test('owner preserves original labels and independent sources, reviews safety ev
   const futureDay = new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10)
   try {
     await page.goto(`/organizations/${organization.id}/catalog`)
-    await expect(page.getByRole('heading', { name: 'Catalog Explorer' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Product catalog' })).toBeVisible()
     await page.getByRole('button', { name: 'Create product', exact: true }).click()
     const productForm = page.getByRole('form', { name: 'Create product', exact: true })
     await productForm.getByLabel('SKU', { exact: true }).fill(`BREAD-${suffix}`)
@@ -266,7 +270,13 @@ test('owner preserves original labels and independent sources, reviews safety ev
     await archive.getByRole('button', { name: 'Confirm product archival', exact: true }).click()
     await expect(archive).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Register lot', exact: true })).toHaveCount(0)
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Catalog', exact: true }).click()
+    await catalogStep('Open archived catalog through workspace navigation', async () => {
+      await page.getByRole('button', { name: 'Open workspace navigation', exact: true }).click()
+      const navigation = page.getByRole('navigation', { name: 'Mobile workspace navigation', exact: true })
+      const catalogLink = navigation.getByRole('link', { name: 'Catalog', exact: true })
+      await expect(catalogLink).toBeVisible()
+      await catalogLink.click()
+    })
     await page.getByLabel('Product status').selectOption('ARCHIVED')
     await page.getByLabel('Search SKU, name or GTIN').fill('036000291452')
     await page.getByRole('button', { name: 'Search catalog' }).click()
@@ -277,7 +287,7 @@ test('owner preserves original labels and independent sources, reviews safety ev
     await page.screenshot({ path: '../.tools/screenshots/catalog-desktop.png', fullPage: true })
     const beforeLot = await (await owner.context.request.get(`${base}/lots/${lotId}`)).json() as Lot
     const beforeProduct = await (await owner.context.request.get(`${base}/products/${productId}`)).json() as Product
-    await restartIsolated(owner.context, `${base}/lots/${lotId}`)
+    await catalogStep('Restart isolated persistence dependencies', () => restartIsolated(owner.context, `${base}/lots/${lotId}`))
     expect(await (await owner.context.request.get(`${base}/lots/${lotId}`)).json()).toEqual(beforeLot)
     expect(await (await owner.context.request.get(`${base}/products/${productId}`)).json()).toEqual(beforeProduct)
     expect(await (await owner.context.request.get(sourcesPath)).json()).toEqual(sources)
@@ -286,7 +296,8 @@ test('owner preserves original labels and independent sources, reviews safety ev
     await expect(page.getByRole('heading', { name: `ORIGINAL-${suffix}`, exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Original date marking' })).toContainText('MONTH')
     expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
-  } finally { await owner.context.close() }
+  } finally { await closeCatalogContext(owner.context) }
+})
 })
 
 test('owner reviews exact duplicate GTIN matches before product creation', async ({ browser }) => {
@@ -594,6 +605,21 @@ async function account(browser: Browser) {
   await write(context, '/api/v1/auth/sign-up', credentials, 202)
   const actor = await write<{ id: string }>(context, '/api/v1/auth/sign-in', credentials, 200)
   return { context, email, id: actor.id }
+}
+async function catalogStep<T>(name: string, operation: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now()
+  return test.step(name, async () => {
+    try { return await operation() }
+    finally { console.info(`[catalog-step] ${name} durationMs=${Date.now() - startedAt}`) }
+  })
+}
+async function closeCatalogContext(context: BrowserContext) {
+  try {
+    await context.close()
+  } catch (error) {
+    if (error instanceof Error && /Target page, context or browser has been closed|Target\.disposeBrowserContext|Test ended/.test(error.message)) return
+    throw error
+  }
 }
 async function admitted<T>(operation: () => Promise<{ status(): number, json(): Promise<T> }>, expected: number): Promise<T> {
   let data: T | undefined

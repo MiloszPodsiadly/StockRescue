@@ -5,6 +5,7 @@ import { createStorageLocation, renameStorageLocation, archiveStorageLocation, l
 import type { StorageLocation } from '@/api/storage-locations'
 import { getStore } from '@/api/stores'
 import { listZones } from '@/api/configuration'
+import { temperatureLabel } from '../configuration/temperature-label'
 import { AppLink } from '@/components/app-link'
 import { Field, inputClass } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
@@ -21,7 +22,8 @@ function LocationsStore({ organizationId, storeId }: { organizationId: string, s
   const scope = useCatalogScope()
   const store = useQuery({ queryKey: [...scope, 'store', storeId], queryFn: ({ signal }) => getStore(organizationId, storeId, signal), ...catalogRefresh })
   if (!store.data || accessFailed(store.error)) return <QueryNotice title={store.isPending ? 'Loading location context…' : 'Store unavailable'} error={store.error} reload={() => { void store.refetch() }} />
-  return <section className="space-y-7"><AppLink href={`/organizations/${organizationId}/stores/${storeId}`} className="text-primary underline">{store.data.name}</AppLink><h2 className="text-3xl font-semibold">Storage locations</h2><LocationsPanel key={storeId} organizationId={organizationId} storeId={storeId} /></section>
+  const storePath = '/organizations/' + organizationId + '/stores/' + storeId
+  return <section className="catalog-locations-page space-y-7"><header className="catalog-page-header"><div><AppLink className="store-parent-link" href={storePath}>{store.data.name}</AppLink><p className="editorial-eyebrow"><span aria-hidden="true" />Physical storage</p><h2>Storage locations</h2></div><aside className="store-location-context"><dl className="store-context-facts"><div><dt>Store timezone</dt><dd>{store.data.zoneId}</dd></div><div><dt>Store status</dt><dd>{store.data.active ? 'Active' : 'Archived'}</dd></div></dl><nav aria-label="Store setup navigation"><AppLink href={storePath + '/storage-zones'} aria-label="Storage zones">Storage zones</AppLink>{store.data.allowedActions.includes('READ_INVENTORY') && <AppLink href={storePath + '/inventory'} aria-label="Inventory">Inventory</AppLink>}</nav></aside></header><LocationsPanel key={storeId} organizationId={organizationId} storeId={storeId} /></section>
 }
 export function LocationsPanel({ organizationId, storeId, onLock }: { organizationId: string, storeId: string, onLock?: (locked: boolean) => void }) {
   const scope = useCatalogScope()
@@ -40,10 +42,10 @@ export function LocationsPanel({ organizationId, storeId, onLock }: { organizati
     setCreating(false); setEditing(null)
   }
   if (!locations.data || accessFailed(locations.error)) return <QueryNotice title={locations.isPending ? 'Loading locations…' : 'Locations unavailable'} error={locations.error} reload={() => { void locations.refetch() }} />
-  return <section aria-label="Storage location configuration" className="space-y-5"><h3 className="text-2xl font-semibold">Location configuration</h3><p className="text-sm text-muted-foreground">Codes and zone assignments stay fixed. Configuration describes declared storage compatibility.</p>
-    <label className="flex gap-3 text-sm"><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setOffset(0) }} />Include archived locations</label>
+  return <section aria-label="Storage location configuration" className="catalog-panel catalog-location-panel space-y-5"><header className="catalog-subsection-header"><div><p className="editorial-eyebrow"><span aria-hidden="true" />Physical storage</p><h3>Location configuration</h3></div><p>Location codes stay fixed after creation. Configuration status describes the recorded zone assignment; it does not measure live conditions or available space.</p></header>
+    <label className="catalog-filter-toggle"><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setOffset(0) }} />Include archived locations</label>
     {locations.isError && <QueryNotice title="Location refresh failed" error={locations.error} reload={() => { void locations.refetch() }} />}
-    {locations.isFetching ? <p role="status">Refreshing locations…</p> : locations.data.items.length === 0 ? <p>No locations recorded in this view.</p> : <ul className="space-y-4">{locations.data.items.map(location => <li key={location.id} className="min-w-0 space-y-3 rounded-xl border border-border p-5"><h4 className="break-words text-lg font-semibold">{location.code} · {location.name}</h4><p className="text-sm">{location.temperatureClass} · {location.active ? 'Active' : 'Archived'} · {location.usable ? 'Configuration usable' : 'Configuration unusable'} · Version {location.version}</p><p className="break-all text-xs text-muted-foreground">Location reference: {location.id}</p>
+    {locations.isFetching ? <p role="status" className="catalog-inline-status">Refreshing locations…</p> : locations.data.items.length === 0 ? <p className="catalog-empty-state">No locations recorded in this view.</p> : <ul className="catalog-location-list">{locations.data.items.map(location => <li key={location.id} className="catalog-location-card"><h4>{location.code} · {location.name}</h4><p><span className="catalog-storage-class">{temperatureLabel(location.temperatureClass)}</span><span className={location.active ? 'store-status store-status--active' : 'store-status store-status--archived'}>{location.active ? 'Active' : 'Archived'}</span><span>{location.usable ? 'Configuration checks pass' : 'Configuration needs review'}</span></p>{!location.active && <p className="catalog-location-retained">Archived location history is retained; the location has not been deleted.</p>}<p className="catalog-record-reference">Location reference: {location.id}</p>
       {locations.data.canManage && location.active && <div className="flex flex-wrap gap-3"><Button variant="outline" disabled={locked} onClick={() => { setCreating(false); setEditing({ location, archive: false }) }}>Rename location {location.code}</Button><Button variant="outline" disabled={locked} onClick={() => { setCreating(false); setEditing({ location, archive: true }) }}>Archive location {location.code}</Button></div>}
     </li>)}</ul>}
     <Pager label="locations" offset={offset} hasMore={locations.data.hasMore} onChange={setOffset} />

@@ -1,0 +1,17 @@
+
+body { margin: 0; min-width: 320px; background: var(--surface-page); font-family: var(--font-family-ui); font-size: var(--type-body); }
+button, a { -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+
+.public-site, .auth-page {
+  --surface-page: var(--brand-cream);
+  --surface-subtle: #EAF1E7;
+  --background: var(--surface-page);
+  --foreground: var(--brand-deep);
+  --card: var(--surface);
+  --primary: var(--interactive-primary);
+  --primary-foreground: var(--interactive-primary-foreground);
+  --muted-foreground: var(--foreground-muted);
+  --accent: var(--surface-subtle);
+  --border: var(--border-default);
+}
