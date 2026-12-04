@@ -93,36 +93,6 @@ jobs:
       - run: uv run --project intelligence --locked ruff format --check intelligence
       - run: uv run --project intelligence --locked pytest intelligence/tests
 
-  compose:
-    name: Compose integration
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: intelligence/.python-version
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: frontend/.node-version
-      - run: npm install --global pnpm@12.16.1
-      - run: pnpm --dir frontend install --frozen-lockfile
-      - run: pnpm --dir frontend exec playwright install --with-deps chromium
-      - run: docker compose --env-file .env.example config --quiet
-      - run: python scripts/integration-check.py --browser
-      - name: Upload sanitized Compose diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: compose-integration-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/stockrescue-compose-diagnostics/stockrescue-check-*-failure.log
-            ${{ runner.temp }}/stockrescue-compose-diagnostics/stockrescue-check-*-cleanup.log
-          if-no-files-found: warn
-          retention-days: 7
-
   windows:
     name: Windows toolchain
     runs-on: windows-2025

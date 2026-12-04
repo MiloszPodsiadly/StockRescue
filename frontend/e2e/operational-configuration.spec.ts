@@ -6,8 +6,34 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { components } from '../src/api/schema'
 import { clickWhenAdmitted } from './support/admission'
+import { utcDateTimeLocalValue } from './support/utc-datetime'
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+
+function futureUtcInstant(offsetMs: number, second: number): Date {
+  const instant = new Date(Date.now() + offsetMs)
+  instant.setUTCSeconds(second, 0)
+  return instant
+}
+
+function expectSameInstant(actual: string, expected: Date) {
+  expect(new Date(actual).getTime()).toBe(expected.getTime())
+}
+
+function expectScheduledRequest(body: components['schemas']['CostRevisionRequest'] | undefined, lane: components['schemas']['LaneResponse'], instant: Date) {
+  expect(body).toMatchObject({ laneVersion: lane.version, expectedRevision: lane.latestRevision, effectiveAt: instant.toISOString() })
+}
+
+function expectCurrentCostUnchanged(before: components['schemas']['LaneResponse'], after: components['schemas']['LaneResponse']) {
+  if (!before.currentCost) throw new Error('Expected an active lane cost before scheduling a future revision.')
+  expect(after.currentCost).toMatchObject({
+    id: before.currentCost.id,
+    revision: before.currentCost.revision,
+    costAmount: before.currentCost.costAmount,
+    currencyCode: before.currentCost.currencyCode,
+    durationMinutes: before.currentCost.durationMinutes,
+  })
+}
 
 test.use({ trace: 'retain-on-failure' })
 
@@ -100,15 +126,32 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await expect(page.getByRole('heading', { name: 'Revision 1', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Revision 2', exact: true })).toBeVisible()
 
+    const laneUrl = page.url()
+    const lanePath = new URL(laneUrl).pathname
+    const laneId = lanePath.split('/').at(-1)!
+    const apiLanePath = `/api/v1/organizations/${org.id}/transport-lanes/${laneId}`
+    const historyPath = `${apiLanePath}/revisions`
+    const scheduledRequestBodies: components['schemas']['CostRevisionRequest'][] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/revisions')) {
+        scheduledRequestBodies.push(request.postDataJSON() as components['schemas']['CostRevisionRequest'])
+      }
+    })
+
     await page.getByLabel('Cost amount', { exact: true }).fill('99.99')
     await page.getByLabel('Currency', { exact: true }).selectOption('EUR')
     await page.getByLabel('Journey duration (minutes)').fill('60')
     await page.getByLabel('Schedule a future revision in UTC').check()
-    const scheduledAt = new Date(Date.now() + 86400000).toISOString().slice(0, 19)
-    await page.getByLabel('Effective time (UTC)', { exact: true }).fill(scheduledAt)
+    const scheduledAtInstant = futureUtcInstant(86400000, 0)
+    const scheduledAt = utcDateTimeLocalValue(scheduledAtInstant)
+    const revisionTwoLane = await (await context.request.get(apiLanePath)).json() as components['schemas']['LaneResponse']
+    const scheduledAtField = page.getByLabel('Effective time (UTC)', { exact: true })
+    await scheduledAtField.fill(scheduledAt)
+    await expect(scheduledAtField).toHaveValue(scheduledAt)
     await page.getByLabel('Reason for cost revision').fill('Tomorrow approved carrier quote')
     await page.getByRole('button', { name: 'Approve cost revision', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Revision 3', exact: true })).toBeVisible()
+    expectScheduledRequest(scheduledRequestBodies.at(-1), revisionTwoLane, scheduledAtInstant)
     await expect(page.getByText('Scheduled future revision', { exact: true })).toBeVisible()
     await expect(page.getByText('12.3400 PLN', { exact: true }).first()).toBeVisible()
 
@@ -116,16 +159,17 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await page.getByLabel('Currency', { exact: true }).selectOption('EUR')
     await page.getByLabel('Journey duration (minutes)').fill('70')
     await page.getByLabel('Schedule a future revision in UTC').check()
-    const secondScheduledAt = new Date(Date.now() + 172800000).toISOString().slice(0, 19)
-    await page.getByLabel('Effective time (UTC)', { exact: true }).fill(secondScheduledAt)
+    const secondScheduledAtInstant = futureUtcInstant(172800000, 1)
+    const secondScheduledAt = utcDateTimeLocalValue(secondScheduledAtInstant)
+    const revisionThreeLane = await (await context.request.get(apiLanePath)).json() as components['schemas']['LaneResponse']
+    const secondScheduledAtField = page.getByLabel('Effective time (UTC)', { exact: true })
+    await secondScheduledAtField.fill(secondScheduledAt)
+    await expect(secondScheduledAtField).toHaveValue(secondScheduledAt)
     await page.getByLabel('Reason for cost revision').fill('Later approved carrier quote')
     await page.getByRole('button', { name: 'Approve cost revision', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Revision 4', exact: true })).toBeVisible()
+    expectScheduledRequest(scheduledRequestBodies.at(-1), revisionThreeLane, secondScheduledAtInstant)
 
-    const laneUrl = page.url()
-    const lanePath = new URL(laneUrl).pathname
-    const laneId = lanePath.split('/').at(-1)!
-    const apiLanePath = `/api/v1/organizations/${org.id}/transport-lanes/${laneId}`
     const beforeUnsafeEdit = await (await context.request.get(apiLanePath)).json() as components['schemas']['LaneResponse']
     const rejected = await write(context, apiLanePath, {
       originZoneId: chilledZones[0], destinationZoneId: chilledZones[1], active: true,
@@ -133,11 +177,14 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     }, 409, 'PATCH') as components['schemas']['ApiProblem']
     expect(rejected.code).toBe('SCHEDULED_REVISIONS_PENDING')
 
-    const historyPath = `${apiLanePath}/revisions`
     const scheduledHistory = await (await context.request.get(`${historyPath}?offset=0&limit=25`)).json() as components['schemas']['RevisionPageResponse']
     const scheduledRevisions = scheduledHistory.items.filter(revision => [3, 4].includes(revision.revision))
     expect(scheduledRevisions).toHaveLength(2)
     expect(scheduledRevisions.every(revision => revision.cancellation === null)).toBe(true)
+    expectSameInstant(scheduledRevisions.find(revision => revision.revision === 3)!.effectiveAt, scheduledAtInstant)
+    expectSameInstant(scheduledRevisions.find(revision => revision.revision === 4)!.effectiveAt, secondScheduledAtInstant)
+    const laneWithScheduledRevisions = await (await context.request.get(apiLanePath)).json() as components['schemas']['LaneResponse']
+    expectCurrentCostUnchanged(revisionTwoLane, laneWithScheduledRevisions)
     expect((await context.request.get(apiLanePath)).status()).toBe(200)
 
     let cancellationPosts = 0
@@ -265,13 +312,21 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await page.getByLabel('Currency', { exact: true }).selectOption('EUR')
     await page.getByLabel('Journey duration (minutes)').fill('60')
     await page.getByLabel('Schedule a future revision in UTC').check()
-    const zoneChangeScheduledAt = new Date(Date.now() + 86400000).toISOString().slice(0, 19)
-    await page.getByLabel('Effective time (UTC)').fill(zoneChangeScheduledAt)
+    const zoneChangeScheduledAtInstant = futureUtcInstant(86400000, 0)
+    const zoneChangeScheduledAt = utcDateTimeLocalValue(zoneChangeScheduledAtInstant)
+    const laneBeforeRevisionSix = await (await context.request.get(apiLanePath)).json() as components['schemas']['LaneResponse']
+    const zoneChangeScheduledAtField = page.getByLabel('Effective time (UTC)', { exact: true })
+    await zoneChangeScheduledAtField.fill(zoneChangeScheduledAt)
+    await expect(zoneChangeScheduledAtField).toHaveValue(zoneChangeScheduledAt)
     await page.getByLabel('Reason for cost revision').fill('Tomorrow chilled carrier quote')
     await page.getByRole('button', { name: 'Approve cost revision', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Revision 6', exact: true })).toBeVisible()
+    expectScheduledRequest(scheduledRequestBodies.at(-1), laneBeforeRevisionSix, zoneChangeScheduledAtInstant)
     const zoneChangeHistory = await (await context.request.get(historyPath)).json() as components['schemas']['RevisionPageResponse']
     const scheduledRevision = zoneChangeHistory.items.find(revision => revision.revision === 6)!
+    expectSameInstant(scheduledRevision.effectiveAt, zoneChangeScheduledAtInstant)
+    const laneAfterRevisionSix = await (await context.request.get(apiLanePath)).json() as components['schemas']['LaneResponse']
+    expectCurrentCostUnchanged(laneBeforeRevisionSix, laneAfterRevisionSix)
 
     await page.reload()
     for (const revision of [1, 2, 3, 4, 5, 6]) await expect(page.getByRole('heading', { name: `Revision ${revision}`, exact: true })).toBeVisible()
@@ -298,7 +353,9 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await expect(page.getByRole('heading', { name: 'Review future costs before changing lane zones' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Save lane configuration' })).toBeEnabled()
     const afterCancellation = await (await context.request.get(historyPath)).json() as components['schemas']['RevisionPageResponse']
-    const cancellation = afterCancellation.items.find(revision => revision.id === scheduledRevision.id)?.cancellation
+    const cancelledRevision = afterCancellation.items.find(revision => revision.id === scheduledRevision.id)
+    expectSameInstant(cancelledRevision!.effectiveAt, zoneChangeScheduledAtInstant)
+    const cancellation = cancelledRevision?.cancellation
     expect(cancellation).not.toBeNull()
     expect(cancellation?.reason).toBe('Carrier agreement changed before the planned start')
 

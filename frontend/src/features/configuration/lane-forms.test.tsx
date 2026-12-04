@@ -19,7 +19,10 @@ it('submits an exact maximum precision cost with explicit currency and current e
   expect(save).toHaveBeenCalledExactlyOnceWith({ laneVersion: 8, expectedRevision: 3, costAmount: '999999999999999.9999', currencyCode: 'PLN', durationMinutes: 45, reason: 'Approved carrier price' })
 })
 
-it('requires explicit values and interprets a scheduled effective time as UTC regardless of the browser timezone', async () => {
+it.each([
+  ['2030-06-01T10:30', '2030-06-01T10:30:00.000Z'],
+  ['2030-06-01T10:30:01', '2030-06-01T10:30:01.000Z'],
+])('requires explicit values and submits scheduled time %s as UTC', async (inputValue, expectedEffectiveAt) => {
   const save = vi.fn()
   render(<CostRevisionForm lane={lane} codes={['EUR']} saving={false} onSubmit={save} />)
   const user = userEvent.setup()
@@ -29,11 +32,14 @@ it('requires explicit values and interprets a scheduled effective time as UTC re
   await user.selectOptions(screen.getByLabelText('Currency'), 'EUR')
   await user.type(screen.getByLabelText('Journey duration (minutes)'), '1')
   await user.type(screen.getByLabelText('Reason for cost revision'), 'Approved explicit free journey')
-  await user.click(screen.getByLabelText('Schedule a future revision in UTC'))
+  const schedule = screen.getByLabelText('Schedule a future revision in UTC')
+  await user.click(schedule)
+  expect(schedule).toBeChecked()
   const input = screen.getByLabelText('Effective time (UTC)')
   // Native datetime-local editing differs between browsers; set its real input value.
   const { fireEvent } = await import('@testing-library/react')
-  fireEvent.change(input, { target: { value: '2030-06-01T10:30:00' } })
+  fireEvent.change(input, { target: { value: inputValue } })
   await user.click(screen.getByRole('button', { name: 'Approve cost revision' }))
-  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ costAmount: '0', durationMinutes: 1, effectiveAt: '2030-06-01T10:30:00.000Z' }))
+  expect(schedule).toBeChecked()
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ costAmount: '0', durationMinutes: 1, effectiveAt: expectedEffectiveAt }))
 })
