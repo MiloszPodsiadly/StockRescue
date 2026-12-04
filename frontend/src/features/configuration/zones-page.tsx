@@ -13,6 +13,7 @@ import { useTenantCommand } from '../organizations/use-tenant-command'
 import { useTenantKey } from '../organizations/tenant-requests'
 import { CommandError, panelClass } from './settings-fields'
 import { Field, inputClass } from '@/components/form-field'
+import { temperatureLabel } from './temperature-label'
 
 export function ZonesPage() {
   const { organizationId, storeId } = useParams({ strict: false })
@@ -30,16 +31,16 @@ function Zones({ organizationId, storeId }: { organizationId: string, storeId: s
   async function saved() { setNotice('Storage zone configuration saved.'); await reload() }
   if (store.isPending || zones.isPending) return <StateMessage state="loading" title="Loading storage zones" description="Checking this store's configuration and your access." />
   if (store.isError || zones.isError) return <div className="space-y-4"><StateMessage state="unavailable" title="Storage zones unavailable" description={errorMessage(store.error ?? zones.error)} /><Button onClick={() => { void store.refetch(); void zones.refetch() }}>Reload saved zones</Button></div>
-  return <section className="space-y-7">
-    <div><AppLink href={`/organizations/${organizationId}/stores/${storeId}`} className="text-primary underline">{store.data.name}</AppLink><h2 className="mt-3 text-3xl font-semibold">Storage zones</h2><p className="mt-3 text-muted-foreground">Temperature classes declare compatibility. They do not verify temperature, available space or transport capacity. A zone's class stays fixed; deactivation is permanent.</p></div>
+  return <section className="store-configuration-page space-y-7">
+    <header className="store-configuration-header"><div><AppLink href={`/organizations/${organizationId}/stores/${storeId}`} className="store-parent-link">{store.data.name}</AppLink><p className="editorial-eyebrow"><span aria-hidden="true" />Store setup</p><h2>Storage zones</h2><p>Temperature classes declare compatibility. They do not verify actual temperature, available space or transport capacity. A zone's class stays fixed; deactivation is permanent.</p></div><dl className="store-context-facts"><div><dt>Store timezone</dt><dd>{store.data.zoneId}</dd></div><div><dt>Store status</dt><dd>{store.data.active ? 'Active' : 'Archived'}</dd></div></dl></header>
     {notice && <p role="status">{notice}</p>}
     <div className="flex flex-wrap items-center gap-4"><label className="flex gap-2 text-sm"><input type="checkbox" checked={includeInactive} onChange={event => { setIncludeInactive(event.target.checked); setOffset(0) }} />Include inactive zones</label><Button variant="outline" disabled={zones.isFetching} onClick={() => { void reload() }}>Reload saved zones</Button></div>
     {zones.isFetching && <StateMessage state="loading" title="Refreshing zones" description="Checking saved values." />}
     <div hidden={zones.isFetching} className="space-y-7">
       {zones.data.canManage && <NewZone organizationId={organizationId} storeId={storeId} onSaved={saved} />}
       {!zones.data.items.length && <StateMessage state="empty" title="No storage zones" description="This store has no zones matching the current filter. Compatibility is unconfigured." />}
-      <div className="space-y-4">{zones.data.items.map(zone => <ZoneCard key={`${zone.id}:${zone.version}`} zone={zone} canManage={zones.data.canManage} organizationId={organizationId} storeId={storeId} onSaved={saved} />)}</div>
-      <div className="flex gap-3"><Button variant="outline" disabled={!offset} onClick={() => { setOffset(value => Math.max(0, value - 100)) }}>Previous zones</Button><Button variant="outline" disabled={!zones.data.hasMore} onClick={() => { setOffset(value => value + 100) }}>Next zones</Button></div>
+      <div className="store-zone-list">{zones.data.items.map(zone => <ZoneCard key={`${zone.id}:${zone.version}`} zone={zone} canManage={zones.data.canManage} organizationId={organizationId} storeId={storeId} onSaved={saved} />)}</div>
+      <nav aria-label="Storage zone pages" className="store-zone-pagination"><span>Page {Math.floor(offset / 100) + 1}</span><Button variant="outline" disabled={!offset || zones.isFetching} onClick={() => { setOffset(value => Math.max(0, value - 100)) }}>Previous zones</Button><Button variant="outline" disabled={!zones.data.hasMore || zones.isFetching} onClick={() => { setOffset(value => value + 100) }}>Next zones</Button></nav>
     </div>
   </section>
 }
@@ -50,7 +51,7 @@ function NewZone({ organizationId, storeId, onSaved }: { organizationId: string,
   return <form className={panelClass} onSubmit={event => { event.preventDefault(); if (!command.isPending) command.mutate(signal => createZone(organizationId, storeId, name, temperature, signal)) }}>
     <h3 className="text-xl font-semibold">Create a storage zone</h3>
     <Field label="Zone name">{id => <input id={id} required maxLength={100} value={name} disabled={command.isPending} onChange={event => { setName(event.target.value) }} className={inputClass} />}</Field>
-    <Field label="Temperature class">{id => <select id={id} value={temperature} disabled={command.isPending} onChange={event => { setTemperature(event.target.value as Temperature) }} className={inputClass}>{(['AMBIENT', 'CHILLED', 'FROZEN'] as const).map(value => <option key={value}>{value}</option>)}</select>}</Field>
+    <Field label="Temperature class">{id => <select id={id} value={temperature} disabled={command.isPending} onChange={event => { setTemperature(event.target.value as Temperature) }} className={inputClass}>{(['AMBIENT', 'CHILLED', 'FROZEN'] as const).map(value => <option key={value} value={value}>{temperatureLabel(value)}</option>)}</select>}</Field>
     {command.isError && <CommandError error={command.error} />}
     <Button type="submit" disabled={command.isPending}>{command.isPending ? 'Saving zone…' : 'Create zone'}</Button>
   </form>
@@ -87,8 +88,10 @@ function ZoneCard({ zone, canManage, organizationId, storeId, onSaved }: { zone:
     })
   }
   const hasDependencies = impact !== null && impact.activeLaneCount + impact.inactiveLaneCount + impact.futureScheduledRevisionCount > 0
-  return <article className={panelClass}>
-    <h3 className="break-words text-xl font-semibold">{zone.name}</h3><p className="text-sm text-muted-foreground">{zone.temperatureClass} · {zone.active ? 'Active' : 'Inactive'} · Version {zone.version}</p>
+  return <article className={panelClass + ' storage-zone-card'}>
+    <header className="storage-zone-card-header"><div><h3 className="break-words text-xl font-semibold">{zone.name}</h3><p>Declared compatibility: <strong>{temperatureLabel(zone.temperatureClass)}</strong></p></div><span className={zone.active ? 'store-status store-status--active' : 'store-status store-status--archived'}>{zone.active ? 'Active' : 'Inactive'}</span></header>
+    <p className="storage-zone-version">Zone version {zone.version}</p>
+    {!zone.active && <p className="storage-zone-retained">Inactive zone history is retained. Deactivation cannot be undone.</p>}
     {canManage && zone.active && <Button variant="outline" onClick={() => { setEditing(value => !value); setImpact(null); setConfirmed(false) }} disabled={command.isPending}>Edit {zone.name}</Button>}
     {editing && <form className="space-y-5" onSubmit={event => { event.preventDefault(); if (!command.isPending) command.mutate(signal => renameZone(organizationId, storeId, zone, name, reason, signal)) }}>
       <Field label="Updated zone name">{id => <input id={id} required maxLength={100} value={name} disabled={command.isPending} onChange={event => { setName(event.target.value) }} className={inputClass} />}</Field>
@@ -97,7 +100,7 @@ function ZoneCard({ zone, canManage, organizationId, storeId, onSaved }: { zone:
     </form>}
     {command.isError && <CommandError error={command.error} />}
     {editing && <section aria-label="Permanent zone deactivation" className="space-y-5 rounded-xl border border-destructive/30 p-5">
-      <div><h4 className="text-lg font-semibold">Permanent zone deactivation</h4><p className="mt-2 text-sm text-muted-foreground">Deactivation cannot be undone. Review affected routes and scheduled costs before confirming.</p></div>
+      <div><h4 className="text-lg font-semibold">Permanent zone deactivation</h4><p className="mt-2 text-sm text-muted-foreground">Deactivation cannot be undone and does not delete the zone record. Review affected routes, scheduled costs and active locations before confirming.</p></div>
       <Field label="Reason for deactivation">{id => <textarea id={id} required maxLength={500} value={archiveReason} disabled={command.isPending} onChange={event => { setArchiveReason(event.target.value) }} className={inputClass} />}</Field>
       {impactQuery.isError && !impact && <CommandError error={impactQuery.error} />}
       {impact && <div role="region" aria-label="Zone archive impact" className="space-y-3 rounded-xl bg-muted p-4">

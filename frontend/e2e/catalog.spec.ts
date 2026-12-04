@@ -28,7 +28,7 @@ test('owner preserves original labels and independent sources, reviews safety ev
   const futureDay = new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10)
   try {
     await page.goto(`/organizations/${organization.id}/catalog`)
-    await expect(page.getByRole('heading', { name: 'Catalog Explorer' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Product catalog' })).toBeVisible()
     await page.getByRole('button', { name: 'Create product', exact: true }).click()
     const productForm = page.getByRole('form', { name: 'Create product', exact: true })
     await productForm.getByLabel('SKU', { exact: true }).fill(`BREAD-${suffix}`)

@@ -33,7 +33,7 @@ const preview: ZoneArchiveImpact = {
 afterEach(cleanup)
 beforeEach(() => {
   vi.resetAllMocks()
-  api.getStore.mockResolvedValue({ id: 'store', name: 'North shop' })
+  api.getStore.mockResolvedValue({ id: 'store', name: 'North shop', zoneId: 'Europe/Warsaw', active: true })
   api.listZones.mockResolvedValue({ items: [zone], hasMore: false, canManage: true })
   api.getZoneArchiveImpact.mockResolvedValue(preview)
   api.archiveZone.mockResolvedValue({ ...zone, active: false, version: 5 })
@@ -47,6 +47,9 @@ function renderZones() {
 it('requires a fresh impact preview, reason and explicit confirmation before zone archival', async () => {
   const user = renderZones()
   await screen.findByRole('heading', { name: 'Ambient' })
+  expect(screen.getByRole('heading', { name: 'Storage zones' })).toBeVisible()
+  expect(screen.getByText('Europe/Warsaw')).toBeVisible()
+  expect(screen.getByRole('option', { name: 'Ambient (AMBIENT)' })).toHaveValue('AMBIENT')
   await user.click(screen.getByRole('button', { name: 'Edit Ambient' }))
   await user.click(screen.getByRole('button', { name: 'Review impact before deactivation' }))
 

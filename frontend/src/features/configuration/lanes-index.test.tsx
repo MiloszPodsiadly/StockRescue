@@ -89,6 +89,26 @@ it('finds an existing A-to-B lane after a lost create response without posting a
   await waitFor(() => expect(api.listLanes).toHaveBeenCalledTimes(2))
 })
 
+it('summarizes the server effective cost and duration without implying live route availability', async () => {
+  const saved = {
+    ...lane('route-ab'), status: 'CONFIGURED', missing: [], latestRevision: 2,
+    latestEffectiveAt: '2026-10-01T00:00:00Z',
+    currentCost: { id: 'revision-current', revision: 2, effectiveAt: '2026-10-01T00:00:00Z', validUntil: null,
+      recordedAt: '2026-10-01T00:00:00Z', recordedByMembershipId: 'member-a', costAmount: '12.3400',
+      currencyCode: 'EUR', durationMinutes: 45, originZoneId: 'zone-a', destinationZoneId: 'zone-b',
+      temperatureClass: 'AMBIENT', cancellation: null },
+  } as Lane
+  api.listLanes.mockResolvedValue(listPage([saved]))
+  renderPage()
+
+  const card = await screen.findByRole('article', { name: 'Lane North to South' })
+  expect(card).toHaveTextContent('CONFIGURED')
+  expect(card).toHaveTextContent('12.3400 EUR')
+  expect(card).toHaveTextContent('45 minutes')
+  expect(card).toHaveTextContent('Compatible under current configuration')
+  expect(screen.getByText(/These settings do not establish available vehicles, space or permission to ship goods/)).toBeInTheDocument()
+})
+
 it('requires manual review when a recovered lane has different zone evidence', async () => {
   api.createLane.mockRejectedValueOnce(new TypeError('Connection lost after the server saved the lane'))
   api.lookupLane.mockResolvedValueOnce(lookupResult(lane('route-ab', 'other-origin-zone', 'other-destination-zone')))

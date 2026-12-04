@@ -103,6 +103,11 @@ def main():
         help="build an isolated Compose project and run only the scheduled lane configuration browser test",
     )
     isolated_e2e.add_argument(
+        "--store-configuration-e2e-only",
+        action="store_true",
+        help="build an isolated Compose project and run the store, zone archive and operational configuration browser tests",
+    )
+    isolated_e2e.add_argument(
         "--browser-suite-only",
         action="store_true",
         help="build an isolated Compose project and run the full non-cold-start browser suite",
@@ -1631,7 +1636,8 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
         )
 
         if (arguments.inventory_recovery_e2e_only or arguments.operational_configuration_e2e_only
-                or arguments.browser_suite_only or arguments.inventory_ledger_e2e_only or arguments.transfer_e2e_only
+                or arguments.store_configuration_e2e_only or arguments.browser_suite_only
+                or arguments.inventory_ledger_e2e_only or arguments.transfer_e2e_only
                 or arguments.data_import_e2e_only):
             run("up", "--build", "-d", "--wait", "--wait-timeout", "180")
             require(
@@ -1652,6 +1658,12 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
                 browser_tests = ["e2e/data-imports.spec.ts"]
             elif arguments.inventory_ledger_e2e_only:
                 browser_tests = ["e2e/inventory.spec.ts"]
+            elif arguments.store_configuration_e2e_only:
+                browser_tests = [
+                    "e2e/stores.spec.ts",
+                    "e2e/zone-archive.spec.ts",
+                    "e2e/operational-configuration.spec.ts",
+                ]
             elif arguments.browser_suite_only:
                 browser_tests = ["--grep-invert", "cold-start"]
             elif arguments.operational_configuration_e2e_only:
@@ -1677,6 +1689,8 @@ WHERE e.movement_id='{movement_id}' AND e.position_id='{position_id}'
                 if arguments.data_import_e2e_only
                 else "PASS: isolated inventory ledger browser test"
                 if arguments.inventory_ledger_e2e_only
+                else "PASS: isolated store, zone archive and operational configuration browser tests"
+                if arguments.store_configuration_e2e_only
                 else "PASS: full isolated browser suite"
                 if arguments.browser_suite_only
                 else "PASS: isolated scheduled lane configuration browser test"

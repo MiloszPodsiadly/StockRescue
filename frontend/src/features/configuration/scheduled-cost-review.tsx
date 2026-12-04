@@ -34,10 +34,10 @@ export function ScheduleCancellationReview({
         ? 'Confirming cancels every future schedule currently attached to this lane. The lane configuration and storage zones will not change.'
         : 'Saving the new zone pair is blocked while these scheduled costs remain. Confirming below cancels every future schedule currently attached to this lane. The zone change will remain a separate action after the lane and history are reloaded.'}
     </p>
-    <ul className="space-y-3" aria-label="Scheduled cost revisions to cancel">{review.revisions.map(revision => <li key={revision.id} className="rounded-xl border border-border p-4">
-      <p className="font-semibold">Revision {revision.revision} · {revision.id}</p>
-      <p className="break-words">{revision.costAmount} {revision.currencyCode} · {revision.durationMinutes} minutes</p>
-      <p className="break-words text-sm text-muted-foreground">Effective time (UTC): {revision.effectiveAt}</p>
+    <ul className="grid gap-3 md:grid-cols-2" aria-label="Scheduled cost revisions to cancel">{review.revisions.map(revision => <li key={revision.id} className="min-w-0 space-y-3 rounded-2xl border border-border bg-card p-4 shadow-sm">
+      <p className="break-all font-semibold">Revision {revision.revision} · {revision.id}</p>
+      <p className="break-words font-medium numeric-data">{revision.costAmount} {revision.currencyCode} · {revision.durationMinutes} minutes</p>
+      <p className="break-all text-sm text-muted-foreground">Effective time (UTC): {revision.effectiveAt}</p>
     </li>)}</ul>
     <Field label="Reason for cancelling scheduled costs" help="Enter at least 10 characters describing why every listed future cost should be cancelled.">{(id, description) => <textarea id={id} aria-describedby={description} required minLength={10} maxLength={500} value={reason} disabled={saving} onChange={event => { onReasonChange(event.target.value) }} className={inputClass} />}</Field>
     <label className="flex gap-3 text-sm"><input type="checkbox" checked={confirmed} disabled={saving} onChange={event => { onConfirmedChange(event.target.checked) }} />I reviewed the listed revisions and confirm cancelling all of them.</label>
