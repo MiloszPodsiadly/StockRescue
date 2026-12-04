@@ -1,7 +1,6 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
 import { RootLayout } from './root-layout'
 import { MissingPage, RouteFailure } from './components/route-failure'
-import { App } from './App'
 import { SignInPage, SignUpPage } from './features/auth/auth-page'
 import { AccountPage } from './features/auth/account-page'
 import { MembersPage } from './features/access/members-page'
@@ -14,10 +13,11 @@ import { SettingsPage } from './features/organizations/settings-page'
 import { InventoryPage } from './features/inventory/inventory-page'
 
 const root = createRootRoute({ component: RootLayout, notFoundComponent: MissingPage, errorComponent: RouteFailure })
-const home = createRoute({ getParentRoute: () => root, path: '/', component: App })
+const home = createRoute({ getParentRoute: () => root, path: '/', component: lazyRouteComponent(() => import('./features/landing/landing-page'), 'LandingPage') })
 const signIn = createRoute({ getParentRoute: () => root, path: '/sign-in', component: SignInPage })
 const signUp = createRoute({ getParentRoute: () => root, path: '/sign-up', component: SignUpPage })
 const account = createRoute({ getParentRoute: () => root, path: '/account', component: AccountPage })
+const operationsOverview = createRoute({ getParentRoute: () => root, path: '/organizations/$organizationId', component: lazyRouteComponent(() => import('./features/organizations/operations-overview-page'), 'OperationsOverviewPage') })
 const members = createRoute({ getParentRoute: () => root, path: '/organizations/$organizationId/members', component: MembersPage })
 const acceptInvitation = createRoute({ getParentRoute: () => root, path: '/invitations/accept', component: AcceptInvitationPage })
 const stores = createRoute({ getParentRoute: () => root, path: '/organizations/$organizationId/stores', component: StoresPage })
@@ -37,4 +37,4 @@ const transfers = createRoute({ getParentRoute: () => root, path: '/organization
 const historicalTransfers = createRoute({ getParentRoute: () => root, path: '/organizations/$organizationId/transfers/historical', component: lazyRouteComponent(() => import('./features/transfers/transfers-page'), 'HistoricalTransfersPage') })
 const transfer = createRoute({ getParentRoute: () => root, path: '/organizations/$organizationId/transfers/$transferId', component: lazyRouteComponent(() => import('./features/transfers/transfers-page'), 'TransfersPage') })
 
-export const router = createRouter({ routeTree: root.addChildren([home, signIn, signUp, account, members, acceptInvitation, stores, store, zones, lanes, lane, settings, catalog, product, lot, locations, inventory, dataImports, dataImportRun, transfers, historicalTransfers, transfer]) })
+export const router = createRouter({ routeTree: root.addChildren([home, signIn, signUp, account, operationsOverview, members, acceptInvitation, stores, store, zones, lanes, lane, settings, catalog, product, lot, locations, inventory, dataImports, dataImportRun, transfers, historicalTransfers, transfer]) })

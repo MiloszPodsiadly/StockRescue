@@ -20,8 +20,8 @@ interface StateMessageProps {
 export function StateMessage({ state, title, description }: StateMessageProps) {
   const Icon = icons[state]
   return (
-    <div role={state === 'error' || state === 'unavailable' ? 'alert' : 'status'}>
-      <Icon aria-hidden="true" className={`mb-4 size-7 ${state === 'loading' ? 'animate-spin' : ''}`} />
+    <div role={state === 'error' || state === 'unavailable' ? 'alert' : 'status'} aria-atomic="true" data-state={state} className="state-message">
+      <Icon aria-hidden="true" className={`state-message-icon mb-4 size-7 ${state === 'loading' ? 'animate-spin' : ''}`} />
       <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
       <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">{description}</p>
     </div>
