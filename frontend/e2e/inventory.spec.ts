@@ -618,7 +618,7 @@ async function signIn(page: Page, email: string) {
   await page.goto('/sign-in')
   await page.getByLabel('Email address').fill(email)
   await clickWhenAdmitted(page, page.getByRole('button', { name: 'Sign in', exact: true }),
-    page.getByRole('heading', { name: "You're signed in.", exact: true }),
+    page.getByRole('heading', { name: 'Choose where to work.', exact: true }),
     async () => { await page.getByLabel('Password', { exact: true }).fill('real-inventory-owner-passphrase') })
 }
 

@@ -27,7 +27,8 @@ import type {
 import { OrganizationPage } from '../organizations/organization-page'
 import { useOrganization } from '../organizations/organization-context'
 import { useTenantKey, useTenantRequests } from '../organizations/tenant-requests'
-import { formatTransferAge, transferStatusLabel, transferStatusOptions } from './transfer-format'
+import { formatTransferAge, formatTransferTimestamp, transferStatusClasses, transferStatusLabel, transferStatusOptions } from './transfer-format'
+import { transferLifecycle, type TransferMilestone } from './transfer-lifecycle'
 import { loadStoreCursorPages, TransferRequestScheduler } from './transfer-pagination'
 import { reconcileTransferSummaries } from './transfer-summary-reconciliation'
 import type { StoreCursorStates } from './transfer-pagination'
@@ -1066,13 +1067,14 @@ function TransferWorkspace({ organizationId, transferId, historicalOnly = false 
       : historicalOnly ? organization.role !== 'ORG_ADMIN' ? <StateMessage state="forbidden" title="Historical transfers are restricted" description="Only organization administrators can find transfers involving archived stores." />
         : historical.isPending ? <StateMessage state="loading" title="Loading historical transfers" description="Finding existing transfers that involve archived stores." />
           : historical.isError ? <div className="space-y-4"><StateMessage state="unavailable" title="Historical transfers unavailable" description={errorMessage(historical.error)} /><Button variant="outline" onClick={() => { void historical.refetch() }}>Retry historical transfer search</Button></div>
-            : <div className="space-y-5"><AppLink href={transfersHref} className="inline-flex text-sm text-primary underline">Back to current transfer workspace</AppLink><Field label="Historical transfer status">{id => <select id={id} value={status} onChange={event => { setStatus(event.target.value as TransferStatus | '') }} className={inputClass}>{transferStatusOptions.map(option => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}</select>}</Field><HistoricalTransferQueue items={historicalItems} organizationId={organizationId} loading={historical.isFetching} onReload={() => { void historical.refetch() }} canLoadMore={Boolean(historical.hasNextPage)} loadingMore={historical.isFetchingNextPage} onLoadMore={() => { void historical.fetchNextPage() }} /></div>
+             : <div className="space-y-5"><AppLink href={transfersHref} className="inline-flex text-sm text-primary underline">Back to current transfer workspace</AppLink><Field label="Historical transfer status">{id => <select id={id} value={status} onChange={event => { setStatus(event.target.value as TransferStatus | '') }} className={inputClass}>{transferStatusOptions.map(option => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}</select>}</Field>{status && <Button type="button" variant="outline" onClick={() => { setStatus('') }}>Clear filters</Button>}<HistoricalTransferQueue items={historicalItems} organizationId={organizationId} loading={historical.isFetching} onReload={() => { void historical.refetch() }} canLoadMore={Boolean(historical.hasNextPage)} loadingMore={historical.isFetchingNextPage} onLoadMore={() => { void historical.fetchNextPage() }} /></div>
       : <>
               <div className="grid gap-4 rounded-2xl border border-border bg-card p-5 sm:grid-cols-2">
-                <Field label="Find a store">{id => <div className="flex gap-2"><input id={id} type="search" value={storeSearch} onChange={event => { setStoreSearch(event.target.value); setStoreFilter('') }} className={inputClass} placeholder="Search accessible stores" />{storeSearch && <Button type="button" variant="outline" onClick={() => { setStoreSearch(''); setStoreFilter('') }}>Clear search</Button>}</div>}</Field>
+                <div className="flex items-end gap-2"><div className="min-w-0 flex-1"><Field label="Find a store">{id => <input id={id} type="search" value={storeSearch} onChange={event => { setStoreSearch(event.target.value); setStoreFilter('') }} className={inputClass} placeholder="Search accessible stores" />}</Field></div>{storeSearch && <Button type="button" variant="outline" onClick={() => { setStoreSearch(''); setStoreFilter('') }}>Clear search</Button>}</div>
                 <Field label="Store queue">{id => <select id={id} value={storeFilter} onChange={event => { setStoreFilter(event.target.value) }} className={inputClass}><option value="">All matching stores loaded below</option>{!transferAccessHidden && readableStores.map(store => <option key={store.id} value={store.id}>{store.code} · {store.name}</option>)}</select>}</Field>
                 <Field label="Transfer status">{id => <select id={id} value={status} onChange={event => { setStatus(event.target.value as TransferStatus | '') }} className={inputClass}>{transferStatusOptions.map(option => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}</select>}</Field>
                 {!stores.isPending && !stores.isError && stores.hasNextPage && <Button type="button" variant="outline" disabled={stores.isFetchingNextPage} onClick={() => { void stores.fetchNextPage() }}>{stores.isFetchingNextPage ? 'Loading stores…' : 'Load more accessible stores'}</Button>}
+                {(storeSearch || storeFilter || status) && <div className="flex items-end justify-end sm:col-span-2"><Button type="button" variant="outline" disabled={stores.isFetching} onClick={() => { setStoreSearch(''); setStoreFilter(''); setStatus('') }}>Clear filters</Button></div>}
               </div>
               {transferAccessHidden ? <div className="space-y-4"><StateMessage state="unavailable" title="Transfer access is being rechecked" description="Previously loaded transfer, custody and evidence records are hidden until current store permissions and fresh reads are confirmed." /><Button variant="outline" disabled={transferAccessFetching} onClick={retryTransferAccess}>Retry transfer access</Button></div>
                 : stores.isPending ? <StateMessage state="loading" title="Checking transfer access" description="Resolving your current store permissions." />
@@ -1107,8 +1109,8 @@ function HistoricalTransferQueue({ items, organizationId, loading, onReload, can
     <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-xl font-semibold">Historical settlement queue</h3><Button variant="outline" disabled={loading} onClick={onReload}>{loading ? 'Refreshing…' : 'Refresh historical transfers'}</Button></div>
     {items.length === 0 && <p className="text-sm text-muted-foreground">No historical transfers match this status.</p>}
     <ul className="grid gap-4">{items.map(({ transfer, source, destination }) => <li key={transfer.id} className="min-w-0 rounded-2xl border border-border bg-card p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="font-semibold">{participantLabel(source)}{!source.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>} <span aria-hidden="true">→</span> {participantLabel(destination)}{!destination.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>}</p><p className="mt-2 break-all text-xs text-muted-foreground">Transfer {transfer.id} · updated {new Date(transfer.updatedAt).toLocaleString()}</p></div><span className="rounded-full border border-border px-3 py-1 text-sm">{transferStatusLabel(transfer.status)}</span></div>
-      <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm"><span>{transfer.lineCount} {transfer.lineCount === 1 ? 'line' : 'lines'}</span>{transfer.outstandingQuantity > 0 && <span>{transfer.outstandingQuantity} units outstanding</span>}</div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="font-semibold">{participantLabel(source)}{!source.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>} <span aria-hidden="true">→</span> {participantLabel(destination)}{!destination.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>}</p><p className="mt-2 break-all text-xs text-muted-foreground">Transfer {transfer.id}</p><p className="mt-1 text-xs text-muted-foreground">Last updated <time dateTime={transfer.updatedAt}>{formatTransferTimestamp(transfer.updatedAt)}</time></p></div><span className={`rounded-full border px-3 py-1 text-sm font-medium ${transferStatusClasses(transfer.status)}`}>{transferStatusLabel(transfer.status)}</span></div>
+      <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm"><span>{transfer.lineCount} {transfer.lineCount === 1 ? 'line' : 'lines'}</span>{transfer.outstandingQuantity > 0 && <span>{transfer.outstandingQuantity} outstanding</span>}<span>Historical access</span></div>
       <AppLink href={`/organizations/${organizationId}/transfers/${transfer.id}`} className="mt-4 inline-flex min-h-11 items-center rounded-lg text-primary underline underline-offset-4">Open historical transfer</AppLink>
     </li>)}</ul>
     {canLoadMore && <Button variant="outline" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? 'Loading historical transfers…' : 'Load more historical transfers'}</Button>}
@@ -1130,8 +1132,17 @@ function TransferQueue({ items, stores, transit, discrepancies, organizationId, 
   const transitByTransfer = new Map<string, TransferInTransitLine[]>()
   for (const line of transit) transitByTransfer.set(line.transferId, [...(transitByTransfer.get(line.transferId) ?? []), line])
   const discrepancyTransfers = new Set(discrepancies.map(item => item.transferId))
+  const requestedCount = items.filter(item => item.status === 'REQUESTED').length
+  const openCount = items.filter(item => item.outstandingQuantity > 0).length
+  const reconciliationCount = items.filter(item => item.status === 'RECONCILIATION_REQUIRED').length
   return <section aria-label="Transfer queue" className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-xl font-semibold">Transfer queue</h3><Button variant="outline" disabled={loading} onClick={onReload}>{loading ? 'Refreshing…' : 'Refresh queue'}</Button></div>
+    <dl aria-label="Loaded transfer overview" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="rounded-2xl border border-border bg-card p-4"><dt className="text-sm text-muted-foreground">Loaded records</dt><dd className="mt-2 text-2xl font-semibold">{items.length}</dd><p className="mt-1 text-xs text-muted-foreground">Across the stores currently in view</p></div>
+      <div className="rounded-2xl border border-border bg-card p-4"><dt className="text-sm text-muted-foreground">Awaiting review</dt><dd className="mt-2 text-2xl font-semibold">{requestedCount}</dd><p className="mt-1 text-xs text-muted-foreground">Requests with this server status</p></div>
+      <div className="rounded-2xl border border-border bg-card p-4"><dt className="text-sm text-muted-foreground">Open transfer records</dt><dd className="mt-2 text-2xl font-semibold">{openCount}</dd><p className="mt-1 text-xs text-muted-foreground">Loaded records with outstanding quantities</p></div>
+      <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4"><dt className="text-sm text-muted-foreground">Needs reconciliation</dt><dd className="mt-2 text-2xl font-semibold">{reconciliationCount}</dd><p className="mt-1 text-xs text-muted-foreground">Transfers marked by the server</p></div>
+    </dl>
     {queuePending && items.length === 0 && <p role="status" className="text-sm">Loading transfer queue…</p>}
     {queueFetching && !queuePending && items.length === 0 && <p role="status" className="text-sm">Refreshing transfer queue…</p>}
     {queueError && <p role="alert" className="text-sm text-destructive">Transfer queue could not be loaded. {queueErrorMessage} <Button variant="outline" onClick={onReload}>Retry queue</Button></p>}
@@ -1143,8 +1154,8 @@ function TransferQueue({ items, stores, transit, discrepancies, organizationId, 
       const age = Math.max(0, ...(transitByTransfer.get(item.id) ?? []).map(line => line.ageSeconds))
       const source = stores.get(item.sourceStoreId); const destination = stores.get(item.destinationStoreId)
       return <li key={item.id} className="min-w-0 rounded-2xl border border-border bg-card p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="font-semibold">{source ? `${source.code} · ${source.name}` : `Source store ${item.sourceStoreId.slice(0, 8)}`} <span aria-hidden="true">→</span> {destination ? `${destination.code} · ${destination.name}` : `Destination store ${item.destinationStoreId.slice(0, 8)}`}</p><p className="mt-2 break-all text-xs text-muted-foreground">Transfer {item.id} · updated {new Date(item.updatedAt).toLocaleString()}</p></div><span className="rounded-full border border-border px-3 py-1 text-sm">{transferStatusLabel(item.status)}</span></div>
-        <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm"><span>{item.lineCount} {item.lineCount === 1 ? 'line' : 'lines'}</span>{item.outstandingQuantity > 0 && <span>{item.outstandingQuantity} units outstanding</span>}{age > 0 && <span className={age > 86400 ? 'font-semibold text-amber-700 dark:text-amber-300' : ''}>In transit for {formatTransferAge(age)}</span>}{discrepancyTransfers.has(item.id) && <span className="font-semibold text-amber-700 dark:text-amber-300">Documented evidence to review</span>}{['IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECONCILIATION_REQUIRED'].includes(item.status) && <span>Custody history available</span>}</div>
+        <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="font-semibold">{source ? `${source.code} · ${source.name}` : `Source store ${item.sourceStoreId.slice(0, 8)}`} <span aria-hidden="true">→</span> {destination ? `${destination.code} · ${destination.name}` : `Destination store ${item.destinationStoreId.slice(0, 8)}`}</p><p className="mt-2 break-all text-xs text-muted-foreground">Transfer {item.id}</p><p className="mt-1 text-xs text-muted-foreground">Created <time dateTime={item.createdAt}>{formatTransferTimestamp(item.createdAt)}</time> <span aria-hidden="true">·</span> Updated <time dateTime={item.updatedAt}>{formatTransferTimestamp(item.updatedAt)}</time></p></div><span className={`rounded-full border px-3 py-1 text-sm font-medium ${transferStatusClasses(item.status)}`}>{transferStatusLabel(item.status)}</span></div>
+        <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm"><span>{item.lineCount} {item.lineCount === 1 ? 'line' : 'lines'}</span>{item.outstandingQuantity > 0 && <span>{item.outstandingQuantity} outstanding</span>}{age > 0 && <span className={age > 86400 ? 'font-semibold text-amber-700 dark:text-amber-300' : ''}>In transit for {formatTransferAge(age)}</span>}{discrepancyTransfers.has(item.id) && <span className="font-semibold text-amber-700 dark:text-amber-300">Documented evidence to review</span>}{['IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECONCILIATION_REQUIRED'].includes(item.status) && <span>Custody history available</span>}</div>
         <AppLink href={`/organizations/${organizationId}/transfers/${item.id}`} className="mt-4 inline-flex min-h-11 items-center rounded-lg text-primary underline underline-offset-4">Open transfer and evidence</AppLink>
       </li>
     })}</ul>
@@ -1158,7 +1169,18 @@ function TransferQueue({ items, stores, transit, discrepancies, organizationId, 
       {transitFetching && !transitPending && transit.length > 0 && <p role="status" className="text-sm">Refreshing custody lines. Previously loaded lines remain visible.</p>}
       {!transitPending && !transitFetching && !transitError && transit.length === 0 && !canLoadTransit && <p className="text-sm text-muted-foreground">No outstanding in-transit lines are visible for these stores.</p>}
       {!transitPending && !transitFetching && !transitError && transit.length === 0 && canLoadTransit && <p role="status" className="text-sm">No in-transit lines are visible on this page. More results are available.</p>}
-      {transit.length > 0 && <ul className="space-y-2">{transit.map(line => <li key={`${line.transferId}:${line.lineId}`} className="flex flex-wrap items-center justify-between gap-3 text-sm"><span>Line {line.lineId.slice(0, 8)} · {line.outstanding} units · {formatTransferAge(line.ageSeconds)}</span><AppLink href={`/organizations/${organizationId}/transfers/${line.transferId}`} className="text-primary underline">Open transfer</AppLink></li>)}</ul>}
+      {transit.length > 0 && <ul className="grid gap-3 md:grid-cols-2">{transit.map(line => {
+        const source = stores.get(line.sourceStoreId)
+        const destination = stores.get(line.destinationStoreId)
+        const sourceLabel = source ? `${source.code} · ${source.name}` : line.sourceStoreId ? `Source ${line.sourceStoreId.slice(0, 8)}` : 'Source store'
+        const destinationLabel = destination ? `${destination.code} · ${destination.name}` : line.destinationStoreId ? `Destination ${line.destinationStoreId.slice(0, 8)}` : 'Destination store'
+        return <li key={`${line.transferId}:${line.lineId}`} className="rounded-xl border border-border bg-card p-4 text-sm">
+          <p className="font-medium">{sourceLabel} <span aria-hidden="true">→</span> {destinationLabel}</p>
+          <p className="mt-2 text-muted-foreground">Line {line.lineId.slice(0, 8)} · {line.outstanding} units outstanding · {formatTransferAge(line.ageSeconds)} in transit</p>
+          <p className="mt-1 text-xs text-muted-foreground">Dispatched <time dateTime={line.dispatchedAt}>{formatTransferTimestamp(line.dispatchedAt)}</time></p>
+          <AppLink href={`/organizations/${organizationId}/transfers/${line.transferId}`} className="mt-3 inline-flex min-h-11 items-center text-primary underline">Open transfer</AppLink>
+        </li>
+      })}</ul>}
       {canLoadTransit && <Button variant="outline" disabled={loadingTransit} onClick={onLoadTransit}>{loadingTransit ? 'Loading in-transit lines…' : 'Load more in-transit lines'}</Button>}
     </section>
     <section aria-label="Transfer evidence history" className="space-y-3 rounded-2xl border border-border p-5">
@@ -1170,7 +1192,12 @@ function TransferQueue({ items, stores, transit, discrepancies, organizationId, 
       {evidenceFetching && !evidencePending && discrepancies.length > 0 && <p role="status" className="text-sm">Refreshing reconciliation evidence. Previously loaded records remain visible.</p>}
       {!evidencePending && !evidenceFetching && !evidenceError && discrepancies.length === 0 && !canLoadEvidence && <p className="text-sm text-muted-foreground">No transfer reconciliation evidence is visible for these stores.</p>}
       {!evidencePending && !evidenceFetching && !evidenceError && discrepancies.length === 0 && canLoadEvidence && <p role="status" className="text-sm">No evidence is visible on this page. More results are available.</p>}
-      {discrepancies.length > 0 && <ul className="space-y-2">{discrepancies.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 text-sm"><span>{item.type} · {new Date(item.recordedAt).toLocaleString()} · {discrepancyStatus(item)}</span><AppLink href={`/organizations/${organizationId}/transfers/${item.transferId}`} className="text-primary underline">Open evidence</AppLink></li>)}</ul>}
+      {discrepancies.length > 0 && <ul className="grid gap-3 md:grid-cols-2">{discrepancies.map(item => <li key={item.id} className="rounded-xl border border-border bg-card p-4 text-sm">
+        <div className="flex flex-wrap items-start justify-between gap-2"><p className="font-medium">{item.type}</p><span className="rounded-full border border-border px-2 py-1 text-xs">{discrepancyStatus(item)}</span></div>
+        <p className="mt-2 text-xs text-muted-foreground">Recorded <time dateTime={item.recordedAt}>{formatTransferTimestamp(item.recordedAt)}</time> · Actor {item.actorId}</p>
+        <p className="mt-2">{item.reason}</p><p className="mt-1 break-all text-xs text-muted-foreground">Evidence {item.evidenceReference}</p>
+        <AppLink href={`/organizations/${organizationId}/transfers/${item.transferId}`} className="mt-3 inline-flex min-h-11 items-center text-primary underline">Open transfer evidence</AppLink>
+      </li>)}</ul>}
       {canLoadEvidence && <Button variant="outline" disabled={loadingEvidence} onClick={onLoadEvidence}>{loadingEvidence ? 'Loading evidence…' : 'Load more evidence'}</Button>}
     </section>
   </section>
@@ -1370,8 +1397,8 @@ export function CreateTransferPanel({ organizationId, administrator, onCommand, 
         reason: reason.trim(), evidenceReference: evidenceReference.trim() }
       void onCommand({ operation: 'CREATE', transferId: null, body })
     }}>
-      <Field label="Find a source store">{id => <div className="flex gap-2"><input id={id} type="search" value={sourceStoreSearch} onChange={event => { setSourceStoreSearch(event.target.value) }} className={inputClass} placeholder="Search source stores by code or name" />{sourceStoreSearch && <Button type="button" variant="outline" onClick={() => { setSourceStoreSearch('') }}>Clear source search</Button>}</div>}</Field>
-      <Field label="Find a destination store">{id => <div className="flex gap-2"><input id={id} type="search" value={destinationStoreSearch} onChange={event => { setDestinationStoreSearch(event.target.value) }} className={inputClass} placeholder="Search destination stores by code or name" />{destinationStoreSearch && <Button type="button" variant="outline" onClick={() => { setDestinationStoreSearch('') }}>Clear destination search</Button>}</div>}</Field>
+      <div className="flex items-end gap-2"><div className="min-w-0 flex-1"><Field label="Find a source store">{id => <input id={id} type="search" value={sourceStoreSearch} onChange={event => { setSourceStoreSearch(event.target.value) }} className={inputClass} placeholder="Search source stores by code or name" />}</Field></div>{sourceStoreSearch && <Button type="button" variant="outline" onClick={() => { setSourceStoreSearch('') }}>Clear source search</Button>}</div>
+      <div className="flex items-end gap-2"><div className="min-w-0 flex-1"><Field label="Find a destination store">{id => <input id={id} type="search" value={destinationStoreSearch} onChange={event => { setDestinationStoreSearch(event.target.value) }} className={inputClass} placeholder="Search destination stores by code or name" />}</Field></div>{destinationStoreSearch && <Button type="button" variant="outline" onClick={() => { setDestinationStoreSearch('') }}>Clear destination search</Button>}</div>
       <div className="flex flex-wrap items-end gap-3"><Field label="Source store">{id => <select id={id} required value={sourceStoreId} onChange={event => {
         const nextStoreId = event.target.value
         const selected = sourceStoreCandidates.find(store => store.id === nextStoreId) ?? null
@@ -1442,6 +1469,41 @@ export function CreateTransferPanel({ organizationId, administrator, onCommand, 
       <Field label="Evidence reference">{id => <input id={id} required maxLength={256} value={evidenceReference} onChange={event => { setEvidenceReference(event.target.value) }} className={inputClass} placeholder="Document or review reference" />}</Field>
       <Button type="submit" className="sm:col-span-2" disabled={!canSubmit}>{busy ? 'Saving request…' : blockedReason ?? 'Create transfer request'}</Button>
     </form>}
+  </section>
+}
+
+function TransferLifecycleTimeline({ transfer, custody }: { transfer: Transfer, custody: TransferCustodyMovement[] }) {
+  const stages = transferLifecycle(transfer, custody)
+  const stateClasses: Record<TransferMilestone['state'], string> = {
+    recorded: 'border-emerald-600/30 bg-emerald-600/10 text-emerald-800 dark:text-emerald-200',
+    current: 'border-primary/40 bg-primary/10 text-primary',
+    upcoming: 'border-border bg-card text-muted-foreground',
+    'not-applicable': 'border-border border-dashed bg-muted/50 text-muted-foreground',
+    unknown: 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200',
+  }
+  const stateLabels: Record<TransferMilestone['state'], string> = {
+    recorded: 'Recorded', current: 'Current server stage', upcoming: 'Upcoming',
+    'not-applicable': 'Not applicable', unknown: 'Unknown from current status',
+  }
+  return <section aria-label="Transfer lifecycle timeline" className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">
+    <header className="max-w-3xl space-y-1">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">Server reported progress</p>
+      <h4 className="text-lg font-semibold">Transfer lifecycle</h4>
+      <p className="text-sm text-muted-foreground">Stage markers follow the current transfer response. Individual decision and pick times are shown only when the server returns them; physical movement times come from custody records.</p>
+    </header>
+    <ol className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {stages.map((stage, index) => <li key={stage.key} data-state={stage.state} className={`min-w-0 rounded-2xl border p-4 ${stateClasses[stage.state]}`}>
+        <div className="flex items-start gap-3">
+          <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full border border-current text-sm font-semibold">{String(index + 1).padStart(2, '0')}</span>
+          <div className="min-w-0">
+            <p className="font-semibold text-foreground">{stage.label}</p>
+            <p className="mt-1 text-xs font-medium">{stateLabels[stage.state]}</p>
+          </div>
+        </div>
+        <p className="mt-3 text-sm text-foreground/90">{stage.detail}</p>
+        {stage.timestamp && <p className="mt-3 text-xs text-muted-foreground">{stage.timestampLabel} <time dateTime={stage.timestamp}>{formatTransferTimestamp(stage.timestamp)}</time></p>}
+      </li>)}
+    </ol>
   </section>
 }
 
@@ -1530,15 +1592,37 @@ export function TransferDetailView({ organizationId, transfer, stores, onCommand
     void onCommand({ operation, transferId: transfer.id, body })
   }
 
-  return <section className="space-y-7">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><AppLink href={`/organizations/${organizationId}/transfers`} className="text-sm text-primary underline">Back to transfer queue</AppLink><h3 className="mt-3 break-all text-2xl font-semibold">Transfer {transfer.id}</h3><p className="mt-2"><span>{source ? `${source.code} · ${source.name}` : `Source ${transfer.sourceStoreId}`}{source && !source.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>}</span> <span aria-hidden="true">→</span> <span>{destination ? `${destination.code} · ${destination.name}` : `Destination ${transfer.destinationStoreId}`}{destination && !destination.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>}</span></p><p className="mt-2 text-sm text-muted-foreground">{transferStatusLabel(transfer.status)} · version {transfer.version} · outstanding custody {transfer.outstandingQuantity} units</p></div><Button variant="outline" disabled={busy} onClick={() => { void onRefresh() }}>Refresh saved record</Button></div>
+  return <section className="space-y-6">
+    <section aria-label="Transfer record summary" className="rounded-3xl border border-border bg-card p-5 shadow-sm sm:p-7">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 space-y-3">
+          <AppLink href={`/organizations/${organizationId}/transfers`} className="inline-flex min-h-11 items-center text-sm text-primary underline underline-offset-4">Back to transfer queue</AppLink>
+          <div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Transfer control center</p><h3 className="mt-1 break-all text-2xl font-semibold sm:text-3xl">Transfer {transfer.id}</h3></div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3"><span className={`rounded-full border px-3 py-1.5 text-sm font-semibold ${transferStatusClasses(transfer.status)}`}>{transferStatusLabel(transfer.status)}</span><Button variant="outline" disabled={busy} onClick={() => { void onRefresh() }}>Refresh saved record</Button></div>
+      </div>
+      <p className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-base font-medium">
+        <span>{source ? `${source.code} · ${source.name}` : `Source ${transfer.sourceStoreId}`}{source && !source.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>}</span>
+        <span aria-hidden="true" className="text-primary">→</span>
+        <span>{destination ? `${destination.code} · ${destination.name}` : `Destination ${transfer.destinationStoreId}`}{destination && !destination.active && <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-xs">Archived</span>}</span>
+      </p>
+      <dl className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="rounded-2xl bg-muted/50 p-4"><dt className="text-xs uppercase tracking-wide text-muted-foreground">Lines</dt><dd className="mt-1 text-lg font-semibold">{transfer.lineCount}</dd></div>
+        <div className="rounded-2xl bg-muted/50 p-4"><dt className="text-xs uppercase tracking-wide text-muted-foreground">Lines with outstanding quantity</dt><dd className="mt-1 text-lg font-semibold">{transfer.lines.filter(line => (line.quantities.outstanding ?? 0) > 0).length}</dd></div>
+        <div className="rounded-2xl bg-muted/50 p-4"><dt className="text-xs uppercase tracking-wide text-muted-foreground">Created</dt><dd className="mt-1 text-sm font-medium"><time dateTime={transfer.createdAt}>{formatTransferTimestamp(transfer.createdAt)}</time></dd></div>
+        <div className="rounded-2xl bg-muted/50 p-4"><dt className="text-xs uppercase tracking-wide text-muted-foreground">Last updated · version {transfer.version}</dt><dd className="mt-1 text-sm font-medium"><time dateTime={transfer.updatedAt}>{formatTransferTimestamp(transfer.updatedAt)}</time></dd></div>
+      </dl>
+    </section>
+    <TransferLifecycleTimeline transfer={transfer} custody={custodyItems} />
     {capabilities.isPending && <p role="status" className="rounded-xl border border-border p-4 text-sm">Checking current actions for both transfer participants…</p>}
     {capabilities.isError && <p role="alert" className="rounded-xl border border-destructive/30 p-4 text-sm text-destructive">Current transfer capabilities could not be checked, so participant actions remain unavailable. {errorMessage(capabilities.error)} <Button variant="outline" onClick={() => { void capabilities.refetch() }}>Retry capability check</Button></p>}
     {(historicalSettlementActions.length > 0 || canReceivePhysicalSettlement || canConfirmPhysicalReturn) && <p role="note" aria-label="Administrative historical settlement" className="rounded-xl border border-border p-4 text-sm">Administrative settlement of this existing historical transfer. This does not reactivate either store. Confirm the physical facts and record the required documents and evidence before proceeding.</p>}
     {transfer.status === 'RECONCILIATION_REQUIRED' && transfer.outstandingQuantity === 0 && <p role="status" className="rounded-xl border border-border p-4 text-sm">All units are accounted for. A manager must review the recorded evidence and confirm reconciliation before this transfer is finalized.</p>}
-    {ageSeconds > 0 && firstDispatchAt && <p className="rounded-xl border border-border p-4 text-sm">Outstanding goods have been in custody for {formatTransferAge(ageSeconds)}. First dispatch: {new Date(firstDispatchAt).toLocaleString()}.</p>}
+    {ageSeconds > 0 && firstDispatchAt && <p className="rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm">Outstanding goods have been in custody for {formatTransferAge(ageSeconds)}. First dispatch: <time dateTime={firstDispatchAt}>{formatTransferTimestamp(firstDispatchAt)}</time>.</p>}
     <section aria-labelledby="transfer-lines-heading" className="space-y-3"><h4 id="transfer-lines-heading" className="text-lg font-semibold">Lines and stock custody</h4><ul className="grid gap-3">{transfer.lines.map(line => <li key={line.id} className="space-y-3 rounded-xl border border-border p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold">Line {line.lineNumber} · {line.sku} · lot {line.lotCode}</p><p className="mt-1 break-all text-sm text-muted-foreground">{line.requestedQuantity} {line.unit} requested · source position {line.sourcePositionId.slice(0, 8)} · destination location {line.destinationLocationId.slice(0, 8)}</p></div><span className="text-sm">{line.picked ? 'Physical pick recorded' : transfer.status === 'PICKING' ? 'Awaiting full-line pick' : 'Not picked'}</span></div><dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-5"><Quantity label="Dispatched" value={line.quantities.dispatched ?? 0} unit={line.unit} /><Quantity label="Received" value={line.quantities.physicallyReceived ?? 0} unit={line.unit} /><Quantity label="Confirmed loss" value={line.quantities.confirmedLoss ?? 0} unit={line.unit} /><Quantity label="Returned" value={line.quantities.physicallyReturned ?? 0} unit={line.unit} /><Quantity label="Outstanding" value={line.quantities.outstanding ?? 0} unit={line.unit} /></dl></li>)}</ul></section>
 
+    <section aria-label="Available transfer actions" className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">
+    <header className="space-y-1"><p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">Role and state checked</p><h4 className="text-lg font-semibold">Available transfer actions</h4><p className="text-sm text-muted-foreground">Actions below appear only when the current server state and participant capabilities allow them.</p></header>
     {transfer.status === 'REQUESTED' && sourceActions.includes('APPROVE_TRANSFER') && <DecisionAction title="Review request" primaryLabel="Approve and reserve stock" onSubmit={(reason, evidence) => { command('APPROVE', reason, evidence) }} busy={busy} />}
     {transfer.status === 'REQUESTED' && sourceActions.includes('APPROVE_TRANSFER') && <DecisionAction title="Reject request" primaryLabel="Reject transfer" onSubmit={(reason, evidence) => { command('REJECT', reason, evidence) }} busy={busy} />}
     {transfer.status === 'APPROVED' && sourceActions.includes('PICK_TRANSFER') && <DecisionAction title="Begin physical picking" primaryLabel="Start picking" onSubmit={(reason, evidence) => { command('START_PICK', reason, evidence) }} busy={busy} />}
@@ -1565,13 +1649,14 @@ export function TransferDetailView({ organizationId, transfer, stores, onCommand
     {activeReturnQuery.isSuccess && transfer.status === 'RECONCILIATION_REQUIRED' && transfer.outstandingQuantity === 0 && (sourceActions.includes('MANAGE_TRANSFER_DISCREPANCIES') || destinationActions.includes('MANAGE_TRANSFER_DISCREPANCIES') || canCloseHistoricalDiscrepancy) && <DecisionAction title="Confirm final reconciliation" primaryLabel="Confirm reconciliation" onSubmit={(reason, evidence) => { command('CLOSE', reason, evidence) }} busy={busy} />}
     {activeReturnQuery.isSuccess && ['IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECONCILIATION_REQUIRED'].includes(transfer.status) && (destinationActions.includes('MANAGE_TRANSFER_DISCREPANCIES') || canOpenHistoricalDiscrepancy) && <OpenDiscrepancyAction transfer={transfer} busy={busy} onCommand={onCommand} />}
     {transfer.canCancel && ['REQUESTED', 'APPROVED', 'PICKING', 'PICKED'].includes(transfer.status) && <CancelAction transfer={transfer} onCommand={onCommand} busy={busy} />}
+    </section>
 
     <section aria-label="Outstanding in-transit lines" className="space-y-3 rounded-2xl border border-border p-5">
       <h4 className="text-lg font-semibold">Outstanding in-transit lines</h4>
       {transitQuery.isPending && <p role="status">Loading current custody lines…</p>}
       {transitQuery.isError && <p role="alert" className="text-sm text-destructive">Transit records are unavailable. <Button variant="outline" onClick={() => { void transitQuery.refetch() }}>Retry transit read</Button></p>}
       {!transitQuery.isPending && !transitQuery.isError && transitItems.length === 0 && <p className="text-sm text-muted-foreground">No goods remain in transit.</p>}
-      {transitItems.length > 0 && <ul className="space-y-2">{transitItems.map(line => <li key={line.lineId} className="flex flex-wrap justify-between gap-2 text-sm"><span>Line {line.lineId.slice(0, 8)} · {line.outstanding} units · dispatched {new Date(line.dispatchedAt).toLocaleString()}</span><span>{formatTransferAge(line.ageSeconds)} in transit</span></li>)}</ul>}
+      {transitItems.length > 0 && <ul className="grid gap-3 sm:grid-cols-2">{transitItems.map(line => <li key={line.lineId} className="rounded-xl border border-border bg-card p-4 text-sm"><p className="font-medium">Line {line.lineId.slice(0, 8)} · {line.outstanding} units outstanding</p><p className="mt-1 text-muted-foreground">{formatTransferAge(line.ageSeconds)} in transit</p><p className="mt-2 text-xs text-muted-foreground">Dispatched <time dateTime={line.dispatchedAt}>{formatTransferTimestamp(line.dispatchedAt)}</time></p></li>)}</ul>}
       {transitQuery.hasNextPage && <Button variant="outline" disabled={transitQuery.isFetchingNextPage} onClick={() => { void transitQuery.fetchNextPage() }}>{transitQuery.isFetchingNextPage ? 'Loading in-transit lines…' : 'Load more in-transit lines'}</Button>}
     </section>
     <section aria-labelledby="custody-heading" className="space-y-3">
@@ -1579,7 +1664,7 @@ export function TransferDetailView({ organizationId, transfer, stores, onCommand
       {custody.isPending ? <p role="status">Loading immutable custody entries…</p>
         : custody.isError ? <p role="alert" className="text-sm text-destructive">Custody history unavailable: {errorMessage(custody.error)} <Button variant="outline" onClick={() => { void custody.refetch() }}>Retry timeline read</Button></p>
           : custodyItems.length === 0 ? <p className="rounded-xl border border-border p-4 text-sm">No physical custody movement is recorded. Approval and picking do not mean goods have been dispatched.</p>
-            : <ol className="space-y-3">{custodyItems.map((movement: TransferCustodyMovement) => <li key={movement.id} className="rounded-xl border border-border p-4"><div className="flex flex-wrap justify-between gap-2"><p className="font-semibold">{movement.type} · {movement.quantity} units</p><div className="space-y-1 text-sm text-muted-foreground">{movement.type === 'RECEIPT' && <p><span className="font-medium">Physical receipt time:</span> {movement.physicalEventAt ? <time dateTime={movement.physicalEventAt} title={movement.physicalEventAt}>{new Date(movement.physicalEventAt).toLocaleString()}</time> : 'Not available'}</p>}<p><span className="font-medium">Recorded at:</span> <time dateTime={movement.recordedAt} title={movement.recordedAt}>{new Date(movement.recordedAt).toLocaleString()}</time></p></div></div><p className="mt-2 text-sm">Actor {movement.actorId} · outstanding {movement.outstandingBefore} → {movement.outstandingAfter} · line {movement.lineId.slice(0, 8)}</p><p className="mt-2 break-all text-sm">Reason: {movement.reason} · evidence: {movement.evidenceReference}</p>{movement.stockMovementId && <p className="mt-2 break-all text-xs text-muted-foreground">Stock movement {movement.stockMovementId} · position {movement.stockPositionId} · store {movement.stockStoreId}</p>}</li>)}</ol>}
+            : <ol className="grid gap-3 xl:grid-cols-2">{custodyItems.map((movement: TransferCustodyMovement) => <li key={movement.id} className="rounded-2xl border border-border bg-card p-4"><div className="flex flex-wrap justify-between gap-2"><p className="font-semibold">{movement.type} · {movement.quantity} units</p><div className="space-y-1 text-sm text-muted-foreground">{movement.type === 'RECEIPT' && <p><span className="font-medium">Physical receipt time:</span> {movement.physicalEventAt ? <time dateTime={movement.physicalEventAt} title={movement.physicalEventAt}>{formatTransferTimestamp(movement.physicalEventAt)}</time> : 'Not available'}</p>}<p><span className="font-medium">Recorded at:</span> <time dateTime={movement.recordedAt} title={movement.recordedAt}>{formatTransferTimestamp(movement.recordedAt)}</time></p></div></div><p className="mt-2 text-sm">Actor {movement.actorId} · outstanding {movement.outstandingBefore} → {movement.outstandingAfter} · line {movement.lineId.slice(0, 8)}</p><p className="mt-2 break-all text-sm">Reason: {movement.reason} · evidence: {movement.evidenceReference}</p>{movement.stockMovementId && <p className="mt-2 break-all text-xs text-muted-foreground">Stock movement {movement.stockMovementId} · position {movement.stockPositionId} · store {movement.stockStoreId}</p>}</li>)}</ol>}
       {custody.hasNextPage && <Button variant="outline" disabled={custody.isFetchingNextPage} onClick={() => { void custody.fetchNextPage() }}>{custody.isFetchingNextPage ? 'Loading custody entries…' : 'Load more custody entries'}</Button>}
     </section>
     <section aria-labelledby="discrepancy-heading" className="space-y-3">
@@ -1587,7 +1672,7 @@ export function TransferDetailView({ organizationId, transfer, stores, onCommand
       {discrepancyQuery.isPending ? <p role="status">Checking reconciliation records…</p>
         : discrepancyQuery.isError ? <p role="alert" className="text-sm text-destructive">Reconciliation history unavailable: {errorMessage(discrepancyQuery.error)} <Button variant="outline" onClick={() => { void discrepancyQuery.refetch() }}>Retry reconciliation read</Button></p>
           : detailDiscrepancies.length === 0 ? <p className="text-sm text-muted-foreground">No reconciliation evidence has been recorded.</p>
-            : <ul className="space-y-3">{detailDiscrepancies.map(item => <li key={item.id} className="rounded-xl border border-border p-4"><div className="flex flex-wrap justify-between gap-2"><p className="font-semibold">{item.type} · {new Date(item.recordedAt).toLocaleString()}</p><span className="text-sm">{discrepancyStatus(item)}</span></div><p className="mt-2 text-sm">Actor {item.actorId} · expected: {item.expectedState} · observed: {item.observedState}</p><p className="mt-1 text-sm">{item.reason} · source reference: {item.evidenceReference}</p></li>)}</ul>}
+            : <ul className="grid gap-3 xl:grid-cols-2">{detailDiscrepancies.map(item => <li key={item.id} className="rounded-2xl border border-border bg-card p-4"><div className="flex flex-wrap justify-between gap-2"><p className="font-semibold">{item.type}</p><span className="rounded-full border border-border px-2 py-1 text-xs">{discrepancyStatus(item)}</span></div><p className="mt-2 text-xs text-muted-foreground">Recorded <time dateTime={item.recordedAt}>{formatTransferTimestamp(item.recordedAt)}</time> · Actor {item.actorId}</p><p className="mt-2 text-sm">Expected: {item.expectedState}</p><p className="mt-1 text-sm">Observed: {item.observedState}</p><p className="mt-2 text-sm">{item.reason}</p><p className="mt-1 break-all text-xs text-muted-foreground">Evidence reference: {item.evidenceReference}</p></li>)}</ul>}
       {discrepancyQuery.hasNextPage && <Button variant="outline" disabled={discrepancyQuery.isFetchingNextPage} onClick={() => { void discrepancyQuery.fetchNextPage() }}>{discrepancyQuery.isFetchingNextPage ? 'Loading reconciliation records…' : 'Load more reconciliation records'}</Button>}
     </section>
   </section>
@@ -1694,7 +1779,7 @@ function ConfirmReturnGroup({ transfer, requestId, requestReference, returns, po
 }
 
 function Quantity({ label, value, unit }: { label: string, value: number, unit: string }) {
-  return <div><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-medium">{value} {unit}</dd></div>
+  return <div><dt className="text-xs text-muted-foreground">{label}</dt><dd className="numeric-data mt-1 font-medium">{value} {unit}</dd></div>
 }
 
 function DecisionAction({ title, primaryLabel, onSubmit, busy }: { title: string, primaryLabel: string, onSubmit: (reason: string, evidence: string) => void, busy: boolean }) {

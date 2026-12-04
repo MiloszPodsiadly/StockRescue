@@ -173,9 +173,9 @@ export function InventoryCommandRecovery({ actorId, organizationId, storeId, int
     }
   }
 
-  return <section aria-label="Recover pending operation" className="space-y-4 rounded-2xl border border-amber-500/40 bg-amber-50/50 p-5">
-    <header><h3 className="text-lg font-semibold">Recover pending operations</h3><p className="mt-1 text-sm text-muted-foreground">Inspect the saved request before execution, or check its read-only status.</p>{hasMore && <p role="status" className="mt-2 text-sm">More saved operations are available on the next page.</p>}</header>
-    {intents.length === 0 ? <p role="status" className="text-sm">No saved operations are on this page. Return to the previous page or refresh the list.</p> : <ul className="space-y-3">{intents.map(intent => {
+  return <section aria-label="Recover pending operation" className="inventory-recovery-panel">
+    <header className="inventory-recovery-header"><div><p className="editorial-eyebrow"><span aria-hidden="true" />Saved request recovery</p><h3>Recover pending operations</h3><p>Inspect the exact saved request and result before deciding what should happen next.</p></div>{hasMore && <p role="status">More saved operations are available on the next page.</p>}</header>
+    {intents.length === 0 ? <p role="status" className="inventory-inline-status">No saved operations are on this page. Return to the previous page or refresh the list.</p> : <ul className="inventory-recovery-list">{intents.map(intent => {
       const inspection = inspections[intent.id]
       const statusOnly = statuses[intent.id]
       const savedView = inspection ?? statusOnly
@@ -184,15 +184,16 @@ export function InventoryCommandRecovery({ actorId, organizationId, storeId, int
       const receiptOutcome = savedView?.committedReceiptOutcome
       const committed = status === 'COMMITTED_AWAITING_ACKNOWLEDGEMENT' || status === 'ACKNOWLEDGED'
       const resultAvailable = Boolean(receiptOutcome || outcome)
-      return <li key={intent.id} className="space-y-3 rounded-xl border border-border bg-background p-4">
-        <p className="font-medium">{intent.operation.replaceAll('_', ' ').toLowerCase()} · request {intent.requestId}</p>
-        <p className="break-all text-sm text-muted-foreground">{intent.subject === 'receipt-document' ? 'Supplier receipt document' : `Position ${intent.subject.slice('position:'.length)}`} · prepared {new Date(intent.preparedAt).toLocaleString()}</p>
+      return <li key={intent.id} className="inventory-recovery-item">
+        <p className="inventory-recovery-operation">{intent.operation.replaceAll('_', ' ').toLowerCase()}</p>
+        <p className="inventory-recovery-request">Request {intent.requestId}</p>
+        <p className="inventory-recovery-subject">{intent.subject === 'receipt-document' ? 'Supplier receipt document' : `Position ${intent.subject.slice('position:'.length)}`} · prepared {new Date(intent.preparedAt).toLocaleString()}</p>
         {!savedView && <div className="flex flex-wrap gap-3">
           <Button type="button" variant="outline" disabled={Boolean(workingId)} onClick={() => { void inspect(intent) }}>{workingId === intent.id ? 'Inspecting saved request…' : 'Inspect saved request'}</Button>
           <Button type="button" variant="outline" disabled={Boolean(workingId)} onClick={() => { void checkStatus(intent) }}>{workingId === intent.id ? 'Checking saved status…' : 'Check saved status'}</Button>
         </div>}
         {savedView && <>
-          <div role="status" className="space-y-2 rounded-lg bg-muted/50 p-3 text-sm">
+          <div role="status" className="inventory-recovery-status">
             <p className="font-medium">{inspectionStatusLabel(status)}</p>
             {inspection?.positionPreview && <PositionPreview payload={inspection.positionPreview} />}
             {inspection?.receiptDocumentPreview && <ReceiptPreview payload={inspection.receiptDocumentPreview} />}
@@ -226,7 +227,7 @@ export function InventoryCommandRecovery({ actorId, organizationId, storeId, int
         {rejected[intent.id] && <Button type="button" variant="outline" disabled={Boolean(workingId)} onClick={() => { void reviewRejected(intent) }}>Review rejected request</Button>}
       </li>
     })}</ul>}
-    {(offset > 0 || hasMore) && <nav aria-label="Saved inventory operations pages" className="flex flex-wrap items-center gap-3">
+    {(offset > 0 || hasMore) && <nav aria-label="Saved inventory operations pages" className="inventory-pagination">
       <Button type="button" variant="outline" disabled={Boolean(workingId) || offset === 0} onClick={() => onPageChange(Math.max(0, offset - 100))}>Previous operations</Button>
       <span className="text-sm text-muted-foreground">Page {Math.floor(offset / 100) + 1}</span>
       <Button type="button" variant="outline" disabled={Boolean(workingId) || !hasMore} onClick={() => onPageChange(offset + 100)}>Next operations</Button>

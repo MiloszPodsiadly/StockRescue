@@ -7,6 +7,7 @@ import { getStore } from '@/api/stores'
 import { AppLink } from '@/components/app-link'
 import { StateMessage } from '@/components/state-message'
 import { Button } from '@/components/ui/button'
+import { ImportStageRail } from './import-stage-rail'
 import {
   type DataImportIssueQuery, type ImportDataset,
   abortImportRun, activateImportRun, approveImportCutover, confirmImportPreview,
@@ -340,6 +341,8 @@ function DataImportRunWorkspace({ organizationId, runId }: { organizationId: str
       <p className="max-w-3xl leading-relaxed text-muted-foreground">{statusDescription(status)}</p>
       <p className="break-all font-mono text-xs text-muted-foreground">Operation ID: {runId}</p>
     </header>
+
+    <ImportStageRail run={currentRun} />
 
     <section aria-labelledby="run-scope-heading" className="space-y-4 rounded-2xl border border-border bg-card p-5 sm:p-6">
       <h3 id="run-scope-heading" className="text-xl font-semibold">Saved scope and source</h3>
