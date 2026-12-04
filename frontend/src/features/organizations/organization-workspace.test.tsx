@@ -122,3 +122,52 @@ it('allows correcting a rejected organization name and sends a new request only 
   expect(api.onboardOrganization.mock.calls[1]?.[0].name).toBe(a.name)
   expect(api.onboardOrganization.mock.calls[1]?.[0].requestId).not.toEqual(api.onboardOrganization.mock.calls[0]?.[0].requestId)
 })
+
+it('pages current memberships and keeps existing access separate from first-organization setup', async () => {
+  const firstPage = Array.from({ length: 25 }, (_, index) => ({ ...a, id: `org-${index}`, name: `Cooperative ${index + 1}` }))
+  api.getActiveOrganization.mockResolvedValue(null)
+  api.listOrganizations.mockImplementation(async (offset: number) => offset === 0
+    ? { items: firstPage, offset, limit: 25, hasMore: true }
+    : { items: [b], offset, limit: 25, hasMore: false })
+  workspace()
+  const user = userEvent.setup()
+
+  await screen.findByText('Showing organizations 1–25 · more available')
+  expect(screen.queryByLabelText('Organization name')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'More organizations' }))
+  await screen.findByText('Showing organizations 26–26')
+
+  expect(screen.getByText('Page 2')).toBeInTheDocument()
+  expect(screen.getByRole('option', { name: b.name })).toBeInTheDocument()
+  expect(api.listOrganizations).toHaveBeenLastCalledWith(25, expect.any(AbortSignal))
+  expect(screen.queryByLabelText('Organization name')).not.toBeInTheDocument()
+})
+
+it('stops offering first-organization setup when the server rejects eligibility', async () => {
+  api.getActiveOrganization.mockResolvedValue(null)
+  api.listOrganizations.mockResolvedValue({ items: [], offset: 0, limit: 25, hasMore: false })
+  api.onboardOrganization.mockRejectedValue(new ApiError(new Response(null, { status: 409 }), { type: 'about:blank', title: 'Conflict', status: 409, code: 'ONBOARDING_CONFLICT', detail: 'Setup is unavailable.', correlationId: 'eligibility-check' }))
+  workspace()
+  const user = userEvent.setup()
+
+  await screen.findByRole('heading', { name: 'No organization access yet.' })
+  await user.type(await screen.findByLabelText('Organization name'), a.name)
+  await user.click(screen.getByRole('button', { name: 'Create organization' }))
+  await screen.findByRole('status')
+
+  expect(screen.getByText(/server did not authorize this request/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Refresh organizations' })).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'Organization name' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Retry organization setup' })).not.toBeInTheDocument()
+  expect(api.onboardOrganization).toHaveBeenCalledTimes(1)
+})
+
+it('does not offer organization creation while a revoked active membership is being rechecked', async () => {
+  api.listOrganizations.mockResolvedValue({ items: [], offset: 0, limit: 25, hasMore: false })
+  api.getEffectivePermissions.mockRejectedValue(new ApiError(new Response(null, { status: 404 }), { type: 'about:blank', title: 'Not Found', status: 404, code: 'RESOURCE_NOT_FOUND', detail: 'Unavailable.', correlationId: 'revoked-membership' }))
+  workspace()
+
+  await screen.findByRole('heading', { name: 'Organization unavailable' })
+  expect(screen.queryByLabelText('Organization name')).not.toBeInTheDocument()
+  expect(screen.getByRole('option', { name: a.name })).toBeInTheDocument()
+})

@@ -180,7 +180,7 @@ async function registerAndSignIn(page: Page, credentials: { email: string, passw
 }
 async function signIn(page: Page, credentials: { email: string, password: string }) {
   await page.getByLabel('Email address').fill(credentials.email)
-  await clickWhenAdmitted(page, page.getByRole('button', { name: 'Sign in', exact: true }), page.getByRole('heading', { name: "You're signed in.", exact: true }), async () => { await page.getByLabel('Password', { exact: true }).fill(credentials.password) })
+  await clickWhenAdmitted(page, page.getByRole('button', { name: 'Sign in', exact: true }), page.getByRole('heading', { name: 'Choose where to work.', exact: true }), async () => { await page.getByLabel('Password', { exact: true }).fill(credentials.password) })
 }
 async function accessibilitySmoke(page: Page) {
   await expect(page.getByRole('main')).toHaveCount(1)

@@ -83,6 +83,10 @@ test('administrator invites, verifies, changes roles and revokes staff while the
       await ownerPage.getByLabel('Access operation').selectOption('CHANGE_ROLE')
       await ownerPage.getByLabel('New organization role').selectOption(role)
       await ownerPage.getByLabel('Reason for access change').fill('Reviewed responsibility update')
+      const confirmation = role === 'ORG_ADMIN'
+        ? `I understand promoting ${recipient.email} to Org Admin revokes their existing store grants.`
+        : `I understand demoting ${recipient.email} to Member removes Org Admin privileges; store access must be granted again.`
+      await ownerPage.getByRole('checkbox', { name: confirmation }).check()
       await ownerPage.getByRole('button', { name: 'Apply access change' }).click()
       await expect.poll(async () => {
         const response = await owner.context.request.get(`/api/v1/organizations/${orgA}/members`)
