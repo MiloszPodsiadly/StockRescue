@@ -27,7 +27,7 @@ function renderOverview(permissions: Permissions | null, children: ReactNode = <
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(<QueryClientProvider client={client}>
     <TenantScope value={['tenant', 'actor-1', organization.id]}>
-      <OrganizationContext value={organization}>
+      <OrganizationContext value={permissions?.organization ?? organization}>
         <OrganizationAccessContext value={{ permissions, loading: false, error: accessError }}>{children}</OrganizationAccessContext>
       </OrganizationContext>
     </TenantScope>
@@ -69,6 +69,21 @@ it('does not request store records when the current permissions contain no store
   expect(await screen.findByText('Store details are outside your current access')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Review catalog and lot evidence' })).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Review data imports' })).not.toBeInTheDocument()
+  expect(api.listStores).not.toHaveBeenCalled()
+})
+
+it('preserves the create-only store setup path on the overview', async () => {
+  const setupPermissions: Permissions = {
+    organization: { ...organization, role: 'MEMBER' },
+    organizationActions: ['READ_ORGANIZATION', 'CREATE_STORE'],
+    allStoreActions: [],
+    storeGrants: [],
+  }
+  renderOverview(setupPermissions)
+
+  expect(await screen.findByText('Store details are outside your current access')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Set up or manage stores' })).toHaveAttribute('href', '/organizations/org-1/stores')
+  expect(screen.getByRole('link', { name: 'Open stores' })).toHaveAttribute('href', '/organizations/org-1/stores')
   expect(api.listStores).not.toHaveBeenCalled()
 })
 

@@ -6,23 +6,26 @@ import { useRouter, useRouterState } from '@tanstack/react-router'
 import { Button } from './ui/button'
 import { AppLink } from './app-link'
 import { BrandMark } from './brand-mark'
+import { projectWorkspaceAvailability } from '@/features/organizations/workspace-availability'
+import type { WorkspaceAvailability } from '@/features/organizations/workspace-availability'
 
 type WorkspaceLink = { href: string, text: string, icon: LucideIcon }
 type WorkspaceGroup = { title: string, links: WorkspaceLink[] }
-export type StoreNavigationContext = { id: string, canReadStore: boolean, canReadInventory: boolean }
+export type StoreNavigationContext = { id: string }
 type Breadcrumb = { label: string, href?: string }
 
-export function WorkspaceFrame({ children, organizationId, organizationName, storeContext, administrator = false, dataImports = false, sidebar, onSignOut, signingOut = false }: { children: ReactNode, organizationId?: string, organizationName?: string, storeContext?: StoreNavigationContext, administrator?: boolean, dataImports?: boolean, sidebar?: ReactNode, onSignOut?: () => void, signingOut?: boolean }) {
+export function WorkspaceFrame({ children, organizationId, organizationName, currentStore, availability, sidebar, onSignOut, signingOut = false }: { children: ReactNode, organizationId?: string, organizationName?: string, currentStore?: StoreNavigationContext, availability?: WorkspaceAvailability, sidebar?: ReactNode, onSignOut?: () => void, signingOut?: boolean }) {
   const router = useRouter()
   const pathname = useRouterState({ select: state => state.location.pathname })
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const mobileNavigationButton = useRef<HTMLButtonElement>(null)
   const base = organizationId ? `/organizations/${organizationId}` : ''
-  const groups = navigationGroups({ base, organizationId, administrator, dataImports, storeContext })
+  const permissions = availability ?? projectWorkspaceAvailability(undefined, undefined)
+  const groups = navigationGroups({ base, organizationId, availability: permissions })
   const links = groups.flatMap(group => group.links)
   const selectedHref = links.filter(({ href }) => pathname === href || (href !== base && pathname.startsWith(`${href}/`)))
     .reduce((mostSpecific, { href }) => href.length > mostSpecific.length ? href : mostSpecific, '')
-  const breadcrumbs = workspaceBreadcrumbs(pathname, organizationId, organizationName, storeContext)
+  const breadcrumbs = workspaceBreadcrumbs(pathname, organizationId, organizationName, currentStore)
 
   useEffect(() => router.history.subscribe(() => { setMobileNavigationOpen(false) }), [router])
   useEffect(() => {
@@ -70,38 +73,38 @@ export function WorkspaceFrame({ children, organizationId, organizationName, sto
   </div>
 }
 
-function navigationGroups({ base, organizationId, administrator, dataImports, storeContext }: { base: string, organizationId?: string, administrator: boolean, dataImports: boolean, storeContext?: StoreNavigationContext }): WorkspaceGroup[] {
+function navigationGroups({ base, organizationId, availability }: { base: string, organizationId?: string, availability: WorkspaceAvailability }): WorkspaceGroup[] {
   if (!organizationId) return [{ title: 'Overview', links: [{ href: '/account', text: 'Account and organizations', icon: Building2 }] }]
   const groups: WorkspaceGroup[] = [
     { title: 'Overview', links: [
-      { href: base, text: 'Operations overview', icon: Building2 },
+      ...(availability.operationsOverview ? [{ href: base, text: 'Operations overview', icon: Building2 }] : []),
       { href: '/account', text: 'Your organizations', icon: Building2 },
     ] },
     { title: 'Operations', links: [
-      { href: `${base}/catalog`, text: 'Catalog', icon: Package },
-      { href: `${base}/stores`, text: 'Stores', icon: Store },
-      { href: `${base}/transfers`, text: 'Stock transfers', icon: Truck },
+      ...(availability.catalog ? [{ href: `${base}/catalog`, text: 'Catalog', icon: Package }] : []),
+      ...(availability.stores ? [{ href: `${base}/stores`, text: 'Stores', icon: Store }] : []),
+      ...(availability.transfers ? [{ href: `${base}/transfers`, text: 'Stock transfers', icon: Truck }] : []),
     ] },
   ]
-  if (storeContext) {
+  if (availability.currentStore) {
     const storeLinks: WorkspaceLink[] = []
-    if (storeContext.canReadStore) storeLinks.push({ href: `${base}/stores/${storeContext.id}`, text: 'Current store', icon: Store })
-    if (storeContext.canReadInventory) storeLinks.push({ href: `${base}/stores/${storeContext.id}/inventory`, text: 'Inventory', icon: Package })
+    if (availability.currentStore.canReadStore) storeLinks.push({ href: `${base}/stores/${availability.currentStore.id}`, text: 'Current store', icon: Store })
+    if (availability.currentStore.canReadInventory) storeLinks.push({ href: `${base}/stores/${availability.currentStore.id}/inventory`, text: 'Inventory', icon: Package })
     if (storeLinks.length) groups.push({ title: 'Current store', links: storeLinks })
   }
-  if (dataImports) groups.push({ title: 'Data', links: [{ href: `${base}/data-imports`, text: 'Data imports', icon: FileUp }] })
-  if (administrator) groups.push({ title: 'Administration', links: [
-    { href: `${base}/transfers/historical`, text: 'Historical transfers', icon: History },
-    { href: `${base}/transport-lanes`, text: 'Transport lanes', icon: Truck },
-    { href: `${base}/members`, text: 'Members and access', icon: Users },
-  ] })
-  groups.push({ title: 'Settings', links: [{ href: `${base}/settings`, text: 'Settings', icon: Settings }] })
+  if (availability.dataImports) groups.push({ title: 'Data', links: [{ href: `${base}/data-imports`, text: 'Data imports', icon: FileUp }] })
+  const administration: WorkspaceLink[] = []
+  if (availability.historicalTransfers) administration.push({ href: `${base}/transfers/historical`, text: 'Historical transfers', icon: History })
+  if (availability.transportLanes) administration.push({ href: `${base}/transport-lanes`, text: 'Transport lanes', icon: Truck })
+  if (availability.members) administration.push({ href: `${base}/members`, text: 'Members and access', icon: Users })
+  if (administration.length) groups.push({ title: 'Administration', links: administration })
+  if (availability.settings) groups.push({ title: 'Settings', links: [{ href: `${base}/settings`, text: 'Settings', icon: Settings }] })
   return groups
 }
 
 function WorkspaceNavigation({ groups, selectedHref, label, idPrefix, onNavigate }: { groups: WorkspaceGroup[], selectedHref: string, label: string, idPrefix: string, onNavigate?: () => void }) {
   return <nav aria-label={label} className="workspace-navigation">
-    {groups.map(group => <section key={group.title} className="workspace-navigation-group" aria-labelledby={`${idPrefix}-navigation-${slug(group.title)}`}>
+    {groups.filter(group => group.links.length > 0).map(group => <section key={group.title} className="workspace-navigation-group" aria-labelledby={`${idPrefix}-navigation-${slug(group.title)}`}>
       <h2 id={`${idPrefix}-navigation-${slug(group.title)}`} className="workspace-navigation-heading">{group.title}</h2>
       <ul>{group.links.map(({ href, text, icon: Icon }) => {
         const selected = href === selectedHref
@@ -120,13 +123,13 @@ function WorkspaceBreadcrumbs({ items }: { items: Breadcrumb[] }) {
   </nav>
 }
 
-function workspaceBreadcrumbs(pathname: string, organizationId?: string, organizationName?: string, storeContext?: StoreNavigationContext): Breadcrumb[] {
+function workspaceBreadcrumbs(pathname: string, organizationId?: string, organizationName?: string, currentStore?: StoreNavigationContext): Breadcrumb[] {
   if (pathname === '/account') return [{ label: 'Account and organizations' }]
   if (!organizationId) return []
   const base = `/organizations/${organizationId}`
   const parts = pathname.slice(base.length).split('/').filter(Boolean)
   if (!parts.length) return [{ label: 'Your organizations', href: '/account' }, { label: organizationName ?? 'Organization' }, { label: 'Operations overview' }]
-  const storeLabel = storeContext?.id === parts[1] ? 'Current store' : 'Store'
+  const storeLabel = currentStore?.id === parts[1] ? 'Current store' : 'Store'
   let page: Breadcrumb[]
   if (parts[0] === 'catalog') page = parts[1] === 'products'
     ? [{ label: 'Catalog', href: `${base}/catalog` }, { label: 'Product details' }]

@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-const stylesheet = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8')
+const stylesheetEntry = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8')
+const styleModuleNames = [...stylesheetEntry.matchAll(/^@import "\.\/styles\/([^"]+\.css)";$/gm)].map((match) => match[1]!)
+const styleDirectory = resolve(process.cwd(), 'src/styles')
+const stylesheet = styleModuleNames.map((name) => readFileSync(resolve(styleDirectory, name), 'utf8')).join('\n')
 
 function colorToken(name: string) {
   const match = stylesheet.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`))
@@ -24,6 +27,25 @@ function contrast(foreground: string, background: string) {
 }
 
 describe('semantic design tokens', () => {
+  it('loads one Tailwind entry and every ordered style module once', () => {
+    expect(stylesheetEntry.match(/^@import "tailwindcss";$/gm)).toHaveLength(1)
+    expect(styleModuleNames).toEqual([
+      'theme.css',
+      'base.css',
+      'workspace.css',
+      'landing.css',
+      'auth-account.css',
+      'operations-overview.css',
+      'catalog.css',
+      'inventory.css',
+      'responsive-accessibility.css',
+      'stores.css',
+      'store-configuration.css',
+    ])
+    expect(new Set(styleModuleNames).size).toBe(styleModuleNames.length)
+    expect([...readdirSync(styleDirectory)].filter((name) => name.endsWith('.css')).sort()).toEqual([...styleModuleNames].sort())
+  })
+
   it.each([
     ['interactive action label', 'interactive-primary-foreground', 'interactive-primary', 4.5],
     ['muted copy on cream', 'foreground-muted', 'brand-cream', 4.5],

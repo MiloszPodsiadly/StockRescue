@@ -2,6 +2,9 @@ import type { AnchorHTMLAttributes, ReactNode } from 'react'
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { components } from '@/api/schema'
+import type { Organization } from '@/api/organizations'
+import { projectWorkspaceAvailability } from '@/features/organizations/workspace-availability'
 import { WorkspaceFrame } from './workspace-frame'
 
 const routerState = vi.hoisted(() => {
@@ -30,9 +33,18 @@ afterEach(() => {
   routerState.route.listeners = []
 })
 
-function renderAt(pathname: string, administrator = true, dataImports = false, storeContext?: { id: string, canReadStore: boolean, canReadInventory: boolean }) {
+type Permissions = components['schemas']['PermissionsResponse']
+const organization: Organization = { id: 'org', name: 'Cooperative A', membershipId: 'member-a', role: 'ORG_ADMIN', createdAt: '2026-10-30T00:00:00Z' }
+const administrator: Permissions = {
+  organization,
+  organizationActions: ['READ_ORGANIZATION', 'MANAGE_ACCESS', 'CREATE_STORE', 'MANAGE_TRANSPORT_LANES', 'READ_CATALOG', 'MANAGE_DATA_IMPORTS'],
+  allStoreActions: ['READ_STORE', 'READ_INVENTORY', 'READ_TRANSFERS'], storeGrants: [],
+}
+
+function renderAt(pathname: string, permissions: Permissions | null = administrator, currentStoreId?: string) {
   routerState.route.pathname = pathname
-  return render(<WorkspaceFrame organizationId="org" organizationName="Cooperative A" administrator={administrator} dataImports={dataImports} storeContext={storeContext}><span>{String(administrator)}</span></WorkspaceFrame>)
+  const availability = projectWorkspaceAvailability(permissions?.organization ?? organization, { permissions, loading: false, error: null }, currentStoreId)
+  return render(<WorkspaceFrame organizationId="org" organizationName="Cooperative A" currentStore={currentStoreId ? { id: currentStoreId } : undefined} availability={availability}><span>workspace content</span></WorkspaceFrame>)
 }
 
 function currentNavigationLabels() {
@@ -68,27 +80,56 @@ it('keeps the account context link active on the account route', () => {
 })
 
 it('keeps historical navigation hidden from non-administrators', () => {
-  renderAt('/organizations/org/transfers', false)
+  const memberPermissions: Permissions = { ...administrator, organization: { ...organization, role: 'MEMBER' }, organizationActions: ['READ_ORGANIZATION', 'READ_CATALOG'], allStoreActions: ['READ_STORE', 'READ_TRANSFERS'], storeGrants: [] }
+  renderAt('/organizations/org/transfers', memberPermissions)
   expect(screen.queryByRole('link', { name: 'Historical transfers' })).not.toBeInTheDocument()
   expect(currentNavigationLabels()).toEqual([expect.stringContaining('Stock transfers')])
 })
 
 it('shows data imports only when the current permission enables them', () => {
-  renderAt('/organizations/org/data-imports', false, false)
+  const memberPermissions: Permissions = { ...administrator, organization: { ...organization, role: 'MEMBER' }, organizationActions: ['READ_ORGANIZATION', 'READ_CATALOG'], allStoreActions: [], storeGrants: [] }
+  renderAt('/organizations/org/data-imports', memberPermissions)
   expect(screen.queryByRole('link', { name: 'Data imports' })).not.toBeInTheDocument()
   cleanup()
 
-  renderAt('/organizations/org/data-imports', false, true)
+  renderAt('/organizations/org/data-imports', { ...memberPermissions, organizationActions: ['READ_ORGANIZATION', 'MANAGE_DATA_IMPORTS'] })
   expect(screen.getByRole('link', { name: 'Data imports' })).toHaveAttribute('href', '/organizations/org/data-imports')
   expect(currentNavigationLabels()).toEqual([expect.stringContaining('Data imports')])
 })
 
+it('keeps create-only store setup in navigation without implying store-read access', () => {
+  const setupOnly: Permissions = { ...administrator, organizationActions: ['READ_ORGANIZATION', 'CREATE_STORE'], allStoreActions: [], storeGrants: [] }
+  renderAt('/organizations/org/stores', setupOnly)
+
+  expect(screen.getByRole('link', { name: 'Stores' })).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Catalog' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Stock transfers' })).not.toBeInTheDocument()
+})
+
+it('fails closed in both navigation views while keeping account and sign-out controls available', async () => {
+  const user = userEvent.setup()
+  const availability = projectWorkspaceAvailability(organization, { permissions: administrator, loading: true, error: null })
+  render(<WorkspaceFrame organizationId="org" organizationName="Cooperative A" availability={availability} onSignOut={() => {}}><span>Workspace content</span></WorkspaceFrame>)
+
+  const desktop = screen.getByRole('navigation', { name: 'Workspace navigation' })
+  expect(within(desktop).getByRole('link', { name: 'Your organizations' })).toBeInTheDocument()
+  expect(within(desktop).queryByRole('link', { name: 'Catalog' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Open workspace navigation' }))
+  const mobile = screen.getByRole('navigation', { name: 'Mobile workspace navigation' })
+  expect(within(mobile).getByRole('link', { name: 'Your organizations' })).toBeInTheDocument()
+  expect(within(mobile).queryByRole('link', { name: 'Stock transfers' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+})
+
 it('shows store-scoped inventory only when the current store grants inventory access', () => {
-  renderAt('/organizations/org/stores/store-1/inventory', false, false, { id: 'store-1', canReadStore: false, canReadInventory: false })
+  const memberPermissions: Permissions = { ...administrator, organization: { ...organization, role: 'MEMBER' }, organizationActions: ['READ_ORGANIZATION'], allStoreActions: [], storeGrants: [] }
+  renderAt('/organizations/org/stores/store-1/inventory', memberPermissions, 'store-1')
   expect(screen.queryByRole('link', { name: 'Inventory' })).not.toBeInTheDocument()
   cleanup()
 
-  renderAt('/organizations/org/stores/store-1/inventory', false, false, { id: 'store-1', canReadStore: false, canReadInventory: true })
+  renderAt('/organizations/org/stores/store-1/inventory', { ...memberPermissions, storeGrants: [{ storeId: 'store-1', role: 'INVENTORY_OPERATOR', actions: ['READ_INVENTORY'] }] }, 'store-1')
   expect(screen.getByRole('link', { name: 'Inventory' })).toHaveAttribute('href', '/organizations/org/stores/store-1/inventory')
   expect(currentNavigationLabels()).toEqual([expect.stringContaining('Inventory')])
 })
@@ -102,7 +143,7 @@ it('builds breadcrumbs with actual historical-transfer routes', () => {
 })
 
 it('marks import run details under the authorized imports navigation item', () => {
-  renderAt('/organizations/org/data-imports/runs/run-1', false, true)
+  renderAt('/organizations/org/data-imports/runs/run-1', { ...administrator, organization: { ...organization, role: 'MEMBER' } })
   const breadcrumbs = screen.getByRole('navigation', { name: 'Breadcrumb' })
 
   expect(currentNavigationLabels()).toEqual([expect.stringContaining('Data imports')])

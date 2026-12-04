@@ -87,10 +87,9 @@ test('organization switching clears the prior overview and hides store reads wit
   await expect(page.getByText('Northside Market')).toBeVisible()
 
   await page.getByLabel('Organization', { exact: true }).selectOption('org-b')
-  await expect(page).toHaveURL(/\/organizations\/org-b\/stores$/)
-  await expect(page.getByRole('heading', { name: 'Riverside Cooperative' })).toBeVisible()
-  await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Operations overview' }).click()
   await expect(page).toHaveURL(/\/organizations\/org-b$/)
+  await expect(page.getByRole('region', { name: 'Organization context' }).getByLabel('Organization', { exact: true })).toHaveValue('org-b')
+  await expect(page.getByRole('heading', { name: 'Operations overview' })).toBeVisible()
   await expect(page.getByText('Store details are outside your current access')).toBeVisible()
   await expect(page.getByText('Northside Market')).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Review catalog and lot evidence' })).toBeVisible()

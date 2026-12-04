@@ -14,6 +14,7 @@ import { TenantBoundary } from './tenant-boundary'
 import { useOrganizationSelection } from './use-organization-selection'
 import { OrganizationPicker } from './organization-picker'
 import { OrganizationAccessContext, OrganizationContext } from './organization-context'
+import { projectWorkspaceAvailability } from './workspace-availability'
 
 export function OrganizationPage({ organizationId, children, showOrganizationHeading = true }: { organizationId?: string, children: ReactNode, showOrganizationHeading?: boolean }) {
   return <Workspace>{(account, onSignOut) => organizationId
@@ -25,13 +26,14 @@ function ScopedOrganization({ actorId, organizationId, onSignOut, children, show
   const navigate = useNavigate()
   const pathname = useRouterState({ select: state => state.location.pathname })
   const client = useQueryClient()
-  const selection = useOrganizationSelection(actorId, async selected => { await navigate({ to: '/organizations/$organizationId/stores', params: { organizationId: selected.id } }) })
+  const selection = useOrganizationSelection(actorId, async selected => { await navigate({ to: '/organizations/$organizationId', params: { organizationId: selected.id } }) })
   const organization = useQuery({ queryKey: ['tenant', actorId, organizationId, 'organization'], queryFn: ({ signal }) => getOrganization(organizationId, signal), refetchOnWindowFocus: true, refetchInterval: 30000, gcTime: 0 })
   const permissions = useQuery({
     queryKey: ['tenant', actorId, organizationId, 'effective-permissions'],
     queryFn: async ({ signal }) => {
       const result = await getEffectivePermissions(signal)
-      if (result.organization.id !== organizationId) throw new Error('Organization selection changed.')
+      if (result.organization.id !== organizationId || result.organization.membershipId !== organization.data?.membershipId
+        || result.organization.role !== organization.data?.role) throw new Error('Organization selection changed.')
       return result
     }, enabled: organization.data?.id === organizationId && !selection.switching,
     refetchOnWindowFocus: true, refetchInterval: 30000, staleTime: 10000,
@@ -49,18 +51,15 @@ function ScopedOrganization({ actorId, organizationId, onSignOut, children, show
     }
   }, [organization.error, actorId, organizationId, client])
   const unavailable = organization.isError || selection.selectionError
-  const ready = organization.data && !unavailable && !selection.switching
-  const importNavigation = Boolean(permissions.data && (permissions.data.organizationActions.includes('MANAGE_DATA_IMPORTS')
-    || permissions.data.allStoreActions.includes('READ_STORE')
-    || permissions.data.storeGrants.some(grant => grant.actions.includes('READ_STORE'))))
+  const ready = Boolean(organization.data && !unavailable && !selection.switching)
   const currentStoreId = storeIdFromPath(pathname, organizationId)
-  const currentStoreGrant = currentStoreId ? permissions.data?.storeGrants.find(grant => grant.storeId === currentStoreId) : undefined
-  const storeContext = ready && currentStoreId && permissions.data ? {
-    id: currentStoreId,
-    canReadStore: permissions.data.allStoreActions.includes('READ_STORE') || Boolean(currentStoreGrant?.actions.includes('READ_STORE')),
-    canReadInventory: permissions.data.allStoreActions.includes('READ_INVENTORY') || Boolean(currentStoreGrant?.actions.includes('READ_INVENTORY')),
-  } : undefined
-  return <WorkspaceFrame onSignOut={onSignOut} organizationId={ready ? organizationId : undefined} organizationName={ready ? organization.data.name : undefined} storeContext={storeContext} administrator={Boolean(ready && organization.data?.role === 'ORG_ADMIN')} dataImports={ready && importNavigation} sidebar={!unavailable && <OrganizationPicker selection={selection} current={organization.data} compact />}>
+  const permissionState = {
+    permissions: permissions.data ?? null,
+    loading: permissions.isFetching || organization.isFetching || selection.switching,
+    error: permissions.isError ? permissions.error : organization.error,
+  }
+  const availability = projectWorkspaceAvailability(ready ? organization.data : null, permissionState, currentStoreId)
+  return <WorkspaceFrame onSignOut={onSignOut} organizationId={ready ? organizationId : undefined} organizationName={ready ? organization.data?.name : undefined} currentStore={currentStoreId ? { id: currentStoreId } : undefined} availability={availability} sidebar={!unavailable && <OrganizationPicker selection={selection} current={organization.data} compact />}>
     {selection.switching
       ? <StateMessage state="loading" title="Checking organization selection" description="Your previous workspace has been closed." />
       : unavailable
@@ -71,7 +70,7 @@ function ScopedOrganization({ actorId, organizationId, onSignOut, children, show
             {showOrganizationHeading && <div className="border-b border-border pb-6"><p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Organization workspace</p><h1 className="mt-3 break-words text-3xl font-semibold">{organization.data.name}</h1></div>}
             <TenantBoundary key={`${actorId}:${organizationId}:${organization.data.membershipId}:${organization.data.role}`} actorId={actorId} organizationId={organizationId}>
               <OrganizationContext value={organization.data}>
-                <OrganizationAccessContext value={{ permissions: permissions.data ?? null, loading: permissions.isPending, error: permissions.isError ? permissions.error : null }}>{children}</OrganizationAccessContext>
+                <OrganizationAccessContext value={{ ...permissionState, error: permissionState.error ?? null }}>{children}</OrganizationAccessContext>
               </OrganizationContext>
             </TenantBoundary>
           </div>}

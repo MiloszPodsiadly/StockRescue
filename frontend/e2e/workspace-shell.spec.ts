@@ -30,7 +30,7 @@ test('workspace shell follows selected organization, server permissions and stor
     const isAdmin = activeOrganization.role === 'ORG_ADMIN'
     return route.fulfill({ status: 200, json: {
       organization: activeOrganization,
-      organizationActions: isAdmin ? ['READ_ORGANIZATION', 'MANAGE_ACCESS', 'MANAGE_DATA_IMPORTS'] : ['READ_ORGANIZATION'],
+      organizationActions: isAdmin ? ['READ_ORGANIZATION', 'MANAGE_ACCESS', 'MANAGE_TRANSPORT_LANES', 'MANAGE_DATA_IMPORTS'] : ['READ_ORGANIZATION'],
       allStoreActions: isAdmin ? ['READ_STORE'] : [],
       storeGrants: [],
     } })
@@ -51,8 +51,9 @@ test('workspace shell follows selected organization, server permissions and stor
   await page.screenshot({ path: '../.tools/screenshots/sr007-p12-workspace-desktop.png', fullPage: true })
 
   await page.getByLabel('Organization', { exact: true }).selectOption('org-b')
-  await expect(page).toHaveURL(/\/organizations\/org-b\/stores$/)
-  await expect(page.getByRole('heading', { name: 'Cooperative B' })).toBeVisible()
+  await expect(page).toHaveURL(/\/organizations\/org-b$/)
+  await expect(page.getByRole('region', { name: 'Organization context' }).getByLabel('Organization', { exact: true })).toHaveValue('org-b')
+  await expect(page.getByRole('heading', { name: 'Operations overview' })).toBeVisible()
   const adminNavigation = page.getByRole('navigation', { name: 'Workspace navigation' })
   await expect(adminNavigation.getByRole('link', { name: 'Historical transfers' })).toBeVisible()
   await expect(adminNavigation.getByRole('link', { name: 'Transport lanes' })).toBeVisible()

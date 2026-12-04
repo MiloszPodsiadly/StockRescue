@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
-import type { components } from '@/api/schema'
 import { listStores } from '@/api/stores'
 import { errorMessage } from '@/api/client'
 import { AppLink } from '@/components/app-link'
@@ -9,9 +8,9 @@ import { Button } from '@/components/ui/button'
 import { OrganizationPage } from './organization-page'
 import { useOrganization, useOrganizationAccess } from './organization-context'
 import { useTenantKey } from './tenant-requests'
+import { projectWorkspaceAvailability, type WorkspaceAvailability } from './workspace-availability'
 
 const STORE_PREVIEW_LIMIT = 4
-type Permissions = components['schemas']['PermissionsResponse']
 type StorePage = Awaited<ReturnType<typeof listStores>>
 type OverviewAction = { title: string, description: string, href: string }
 
@@ -24,11 +23,11 @@ export function OperationsOverview() {
   const organization = useOrganization()
   const access = useOrganizationAccess()
   const queryKey = useTenantKey()
-  const permissionMatches = access.permissions?.organization.id === organization.id
-  const permissions = permissionMatches ? access.permissions : null
-  const canReadAllStores = Boolean(permissions?.allStoreActions.includes('READ_STORE'))
-  const canReadStores = canReadAllStores || Boolean(permissions?.storeGrants.some(grant => grant.actions.includes('READ_STORE')))
-  const canCreateStore = Boolean(permissions?.organizationActions.includes('CREATE_STORE'))
+  const availability = projectWorkspaceAvailability(organization, access)
+  const permissions = availability.permissions
+  const canReadAllStores = availability.canReadAllStores
+  const canReadStores = availability.canReadStores
+  const canCreateStore = availability.canCreateStore
   const storeAccessLabel = access.loading ? 'Checking permissions' : access.error || !permissions ? 'Access unavailable'
     : canReadAllStores ? 'All organization stores' : canReadStores ? 'Assigned stores' : canCreateStore ? 'Store setup' : 'No store read access'
   const storeQuery = useQuery({
@@ -38,12 +37,6 @@ export function OperationsOverview() {
     refetchOnWindowFocus: true,
     staleTime: 15_000,
   })
-  const canAccessImports = Boolean(permissions && (permissions.organizationActions.includes('MANAGE_DATA_IMPORTS')
-    || permissions.allStoreActions.includes('READ_STORE')
-    || permissions.storeGrants.some(grant => grant.actions.includes('READ_STORE'))))
-  const canReadTransfers = Boolean(permissions && (permissions.allStoreActions.includes('READ_TRANSFERS')
-    || permissions.storeGrants.some(grant => grant.actions.includes('READ_TRANSFERS'))))
-
   return <section className="operations-overview" aria-labelledby="operations-overview-heading">
     <header className="operations-overview-header">
       <div>
@@ -80,7 +73,7 @@ export function OperationsOverview() {
         <h3 id="overview-actions-heading">Choose a useful next step</h3>
         {access.loading ? <StateMessage state="loading" title="Checking current access" description="Actions will appear when the current permissions are confirmed." />
           : access.error || !permissions ? <StateMessage state="unavailable" title="Actions are unavailable" description="Current permissions could not be confirmed. Reload the workspace before continuing." />
-            : <ActionList organizationId={organization.id} permissions={permissions} canAccessImports={canAccessImports} canReadTransfers={canReadTransfers} canCreateStore={canCreateStore} canReadStores={canReadStores} />}
+            : <ActionList organizationId={organization.id} availability={availability} />}
       </section>
     </div>
   </section>
@@ -141,21 +134,17 @@ function StoreSnapshot({ page, organizationId, canReadAllStores, canCreateStore,
   </>
 }
 
-function ActionList({ organizationId, permissions, canAccessImports, canReadTransfers, canCreateStore, canReadStores }: {
+function ActionList({ organizationId, availability }: {
   organizationId: string
-  permissions: Permissions
-  canAccessImports: boolean
-  canReadTransfers: boolean
-  canCreateStore: boolean
-  canReadStores: boolean
+  availability: WorkspaceAvailability
 }) {
   const actions: (OverviewAction | false)[] = [
-    (canReadStores || canCreateStore) && { title: canCreateStore ? 'Set up or manage stores' : 'Review your stores', description: 'Open store records and the configuration available to your role.', href: `/organizations/${organizationId}/stores` },
-    permissions.organizationActions.includes('READ_CATALOG') && { title: 'Review catalog and lot evidence', description: 'Open product records and their recorded source details.', href: `/organizations/${organizationId}/catalog` },
-    canReadTransfers && { title: 'Review stock transfers', description: 'Check the current transfer records and actions available to your stores.', href: `/organizations/${organizationId}/transfers` },
-    canAccessImports && { title: 'Review data imports', description: 'Open import runs available in your organization or store scope.', href: `/organizations/${organizationId}/data-imports` },
-    permissions.organizationActions.includes('MANAGE_TRANSPORT_LANES') && { title: 'Review transport lanes', description: 'Inspect configured routes and their approved cost history.', href: `/organizations/${organizationId}/transport-lanes` },
-    permissions.organizationActions.includes('MANAGE_ACCESS') && { title: 'Manage members and access', description: 'Review current membership and store assignments.', href: `/organizations/${organizationId}/members` },
+    availability.stores && { title: availability.canCreateStore ? 'Set up or manage stores' : 'Review your stores', description: 'Open store records and the configuration available to your role.', href: `/organizations/${organizationId}/stores` },
+    availability.catalog && { title: 'Review catalog and lot evidence', description: 'Open product records and their recorded source details.', href: `/organizations/${organizationId}/catalog` },
+    availability.transfers && { title: 'Review stock transfers', description: 'Check the current transfer records and actions available to your stores.', href: `/organizations/${organizationId}/transfers` },
+    availability.dataImports && { title: 'Review data imports', description: 'Open import runs available in your organization or store scope.', href: `/organizations/${organizationId}/data-imports` },
+    availability.transportLanes && { title: 'Review transport lanes', description: 'Inspect configured routes and their approved cost history.', href: `/organizations/${organizationId}/transport-lanes` },
+    availability.members && { title: 'Manage members and access', description: 'Review current membership and store assignments.', href: `/organizations/${organizationId}/members` },
   ]
   const availableActions = actions.filter((action): action is OverviewAction => action !== false)
 

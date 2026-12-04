@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Browser, BrowserContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import type { components } from '../src/api/schema'
 import { clickWhenAdmitted } from './support/admission'
 
 test('administrator invites, verifies, changes roles and revokes staff while their other organization stays accessible', async ({ browser }) => {
@@ -17,14 +18,34 @@ test('administrator invites, verifies, changes roles and revokes staff while the
     await ownerPage.getByLabel('Recipient email').fill(recipient.email)
     await ownerPage.getByLabel('Reason for invitation').fill('New colleague identity review')
     const invitationCreated = ownerPage.getByText('Invitation created. It has not been emailed.', { exact: false })
-    let csrfRequests = 0
+    const csrfPath = '/api/v1/auth/csrf'
+    const invitationPath = `/api/v1/organizations/${orgA}/invitations`
+    const admissionStartedAt = Date.now()
+    let admissionSequence = 0
+    const admissionEvents: { sequence: number, elapsedMs: number, kind: 'request' | 'response', method: string, path: string, status?: number }[] = []
+    const redactedPath = (path: string) => path.replace(orgA, '{organizationId}')
+    let syntheticCsrfRejections = 0
+    let backendCsrfAttempts = 0
+    let backendCsrfRateLimits = 0
+    let successfulBackendAdmissions = 0
+    let writesAtSyntheticRejection = -1
     let invitationWrites = 0
     ownerPage.on('request', request => {
-      if (request.method() === 'POST' && new URL(request.url()).pathname === `/api/v1/organizations/${orgA}/invitations`) invitationWrites += 1
+      const path = new URL(request.url()).pathname
+      if (path === csrfPath || path === invitationPath) admissionEvents.push({ sequence: ++admissionSequence,
+        elapsedMs: Date.now() - admissionStartedAt, kind: 'request', method: request.method(), path: redactedPath(path) })
+      if (request.method() === 'POST' && path === invitationPath) invitationWrites += 1
+    })
+    ownerPage.on('response', response => {
+      const path = new URL(response.url()).pathname
+      if (path === csrfPath || path === invitationPath) admissionEvents.push({ sequence: ++admissionSequence,
+        elapsedMs: Date.now() - admissionStartedAt, kind: 'response', method: response.request().method(),
+        path: redactedPath(path), status: response.status() })
     })
     await ownerPage.route('**/api/v1/auth/csrf', async route => {
-      csrfRequests += 1
-      if (csrfRequests === 1) {
+      if (!syntheticCsrfRejections) {
+        syntheticCsrfRejections += 1
+        writesAtSyntheticRejection = invitationWrites
         await route.fulfill({
           status: 429,
           contentType: 'application/problem+json',
@@ -32,14 +53,30 @@ test('administrator invites, verifies, changes roles and revokes staff while the
         })
         return
       }
-      await route.continue()
+      backendCsrfAttempts += 1
+      const response = await route.fetch()
+      if (response.status() === 429) backendCsrfRateLimits += 1
+      if (response.status() === 200) successfulBackendAdmissions += 1
+      await route.fulfill({ response })
     })
     await clickWhenAdmitted(ownerPage, ownerPage.getByRole('button', { name: 'Create private invitation' }), invitationCreated)
     await ownerPage.unroute('**/api/v1/auth/csrf')
-    expect(csrfRequests).toBe(2)
+    expect(syntheticCsrfRejections).toBe(1)
+    expect(writesAtSyntheticRejection).toBe(0)
+    expect(backendCsrfAttempts).toBe(backendCsrfRateLimits + successfulBackendAdmissions)
+    expect(successfulBackendAdmissions).toBe(1)
     expect(invitationWrites).toBe(1)
+    const successfulAdmission = admissionEvents.find(event => event.kind === 'response' && event.path === csrfPath && event.status === 200)
+    const invitationWrite = admissionEvents.find(event => event.kind === 'request' && event.method === 'POST' && event.path === '/api/v1/organizations/{organizationId}/invitations')
+    expect(successfulAdmission).toBeDefined()
+    expect(invitationWrite).toBeDefined()
+    expect(invitationWrite!.sequence).toBeGreaterThan(successfulAdmission!.sequence)
+    console.info(`[staff-invitation-admission] ${JSON.stringify({ syntheticCsrfRejections, backendCsrfAttempts, backendCsrfRateLimits, successfulBackendAdmissions, invitationWrites, events: admissionEvents })}`)
     const privateLink = await ownerPage.getByLabel('Private invitation link').inputValue()
     await expect(invitationCreated).toBeVisible()
+    const invitationsResponse = await owner.context.request.get(`/api/v1/organizations/${orgA}/invitations?offset=0&limit=25`)
+    expect(invitationsResponse.status()).toBe(200)
+    expect((await invitationsResponse.json() as components['schemas']['InvitationPage']).items).toHaveLength(1)
     expect(await ownerPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     const recipientPage = await recipient.context.newPage()
     await recipientPage.goto(privateLink)
@@ -69,7 +106,7 @@ test('administrator invites, verifies, changes roles and revokes staff while the
     await ownerPage.getByRole('button', { name: `Manage access for ${recipient.email}`, exact: true }).click()
     await ownerPage.getByLabel('Access operation').selectOption('REVOKE')
     await ownerPage.getByLabel('Reason for access change').fill('Staff assignment ended')
-    await ownerPage.getByRole('checkbox', { name: 'I confirm this access should be revoked.' }).check()
+    await ownerPage.getByRole('checkbox', { name: `I confirm revoking ${recipient.email}'s organization membership and its store grants.` }).check()
     await ownerPage.getByRole('button', { name: 'Apply access change' }).click()
     await expect.poll(async () => (await recipient.context.request.get(`/api/v1/organizations/${orgA}`)).status()).toBe(404)
     expect((await recipient.context.request.get('/api/v1/auth/me')).status()).toBe(200)
@@ -94,8 +131,17 @@ test('administrator invites, verifies, changes roles and revokes staff while the
         return body.items.find(member => member.userId === recipient.id)?.role
       }).toBe(role)
     }
-  } finally { await owner.context.close(); await recipient.context.close() }
+  } finally { await Promise.all([closeContext(owner.context), closeContext(recipient.context)]) }
 })
+
+async function closeContext(context: BrowserContext) {
+  try {
+    await context.close()
+  } catch (error) {
+    if (error instanceof Error && /Target page, context or browser has been closed|Target\.disposeBrowserContext|Test ended/.test(error.message)) return
+    throw error
+  }
+}
 
 async function admitted<T>(operation: () => Promise<{ status(): number, json(): Promise<T> }>, expected: number): Promise<T> {
   let data: T | undefined

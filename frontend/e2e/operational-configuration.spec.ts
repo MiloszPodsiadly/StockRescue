@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { BrowserContext, Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
@@ -8,6 +8,8 @@ import type { components } from '../src/api/schema'
 import { clickWhenAdmitted } from './support/admission'
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+
+test.use({ trace: 'retain-on-failure' })
 
 test('scheduled lane costs can be reviewed, cancelled and reconciled across a Compose restart', async ({ browser }) => {
   test.setTimeout(300000)
@@ -20,6 +22,8 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await write(context, '/api/v1/auth/sign-up', credentials, 202)
     await write(context, '/api/v1/auth/sign-in', credentials, 200)
     const org = await write(context, '/api/v1/organizations', { requestId: randomUUID(), name: 'Configured cooperative' }, 201) as { id: string }
+    const activeOrganization = await write(context, '/api/v1/auth/active-organization', { organizationId: org.id }, 200) as { id: string }
+    expect(activeOrganization.id).toBe(org.id)
     const stores: components['schemas']['StoreResponse'][] = []
     for (const code of ['NORTH', 'SOUTH', 'EAST', 'WEST']) {
       stores.push(await write(context, `/api/v1/organizations/${org.id}/stores`, {
@@ -81,8 +85,9 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     expect(laneCreatePosts).toBe(1)
     await page.unroute(laneCreatePath)
     await recoveredLaneLink.click()
-    await expect(page.getByText('UNCONFIGURED', { exact: true })).toBeVisible()
-    await expect(page.getByText('Current cost and duration: unavailable.', { exact: true })).toBeVisible()
+    const laneSummary = page.getByRole('region', { name: 'Lane configuration summary', exact: true })
+    await expectLaneStatus(page, 'UNCONFIGURED')
+    await expectUnavailableLaneCosts(laneSummary)
 
     for (const amount of ['999999999999999.9999', '12.34']) {
       await page.getByLabel('Cost amount', { exact: true }).fill(amount)
@@ -253,7 +258,7 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await page.getByLabel('Journey duration (minutes)').fill('45')
     await page.getByLabel('Reason for cost revision').fill('Approved current carrier quote after schedule cancellation')
     await page.getByRole('button', { name: 'Approve cost revision', exact: true }).click()
-    await expect(page.getByText('Current compatible effective cost: 14.5000 PLN · 45 minutes · Revision 5', { exact: true })).toBeVisible()
+    await expectCurrentRevision(page, 5, '14.5000 PLN · 45 minutes')
     await expect(page.getByText('Carrier agreement changed before the planned start', { exact: true }).first()).toBeVisible()
 
     await page.getByLabel('Cost amount', { exact: true }).fill('99.99')
@@ -298,10 +303,10 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     expect(cancellation?.reason).toBe('Carrier agreement changed before the planned start')
 
     await page.getByRole('button', { name: 'Save lane configuration' }).click()
-    await expect(page.getByText('UNCONFIGURED', { exact: true })).toBeVisible()
+    await expectLaneStatus(page, 'UNCONFIGURED')
     await expect(page.getByText('The current zones differ from the cost evidence. Approve a new cost revision.', { exact: true })).toBeVisible()
     await expect(page.getByText('Historical zone evidence differs from the lane\'s current zone pair.', { exact: true }).first()).toBeVisible()
-    await expect(page.getByText('Current cost and duration: unavailable.', { exact: true })).toBeVisible()
+    await expectUnavailableLaneCosts(laneSummary)
     await expect(page.getByLabel('Origin zone', { exact: true })).toHaveValue(chilledZones[0]!)
     await expect(page.getByLabel('Destination zone', { exact: true })).toHaveValue(chilledZones[1]!)
 
@@ -310,8 +315,8 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await page.getByLabel('Journey duration (minutes)').fill('50')
     await page.getByLabel('Reason for cost revision').fill('Approved chilled route quote')
     await page.getByRole('button', { name: 'Approve cost revision', exact: true }).click()
-    await expect(page.getByText('CONFIGURED', { exact: true })).toBeVisible()
-    await expect(page.getByText('Current compatible effective cost: 16.7500 PLN · 50 minutes · Revision 7', { exact: true })).toBeVisible()
+    await expectLaneStatus(page, 'CONFIGURED')
+    await expectCurrentRevision(page, 7, '16.7500 PLN · 50 minutes')
     await expect(page.getByText('Cancelled scheduled revision', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Carrier agreement changed before the planned start', { exact: true }).first()).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -319,8 +324,8 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     restartBackend()
     await expect.poll(async () => (await context.request.get('/api/v1/auth/me')).status(), { timeout: 60000, intervals: [1000, 2000, 4000] }).toBe(200)
     await page.reload()
-    await expect(page.getByText('CONFIGURED', { exact: true })).toBeVisible()
-    await expect(page.getByText('Current compatible effective cost: 16.7500 PLN · 50 minutes · Revision 7', { exact: true })).toBeVisible()
+    await expectLaneStatus(page, 'CONFIGURED')
+    await expectCurrentRevision(page, 7, '16.7500 PLN · 50 minutes')
     await expect(page.getByText('Cancelled scheduled revision', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Carrier agreement changed before the planned start', { exact: true }).first()).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Revision 3', exact: true })).toBeVisible()
@@ -328,7 +333,8 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
 
     await page.setViewportSize({ width: 1280, height: 900 })
     await expect(page.getByRole('heading', { name: 'Review future costs before changing lane zones' })).toHaveCount(0)
-    await expect(page.getByText('Current compatible effective cost: 16.7500 PLN · 50 minutes · Revision 7', { exact: true })).toBeVisible()
+    await expectLaneStatus(page, 'CONFIGURED')
+    await expectCurrentRevision(page, 7, '16.7500 PLN · 50 minutes')
 
     const laneCollection = `/api/v1/organizations/${org.id}/transport-lanes`
     let recoveryLane = await write(context, laneCollection, {
@@ -366,13 +372,14 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await page.getByLabel('Destination zone', { exact: true }).selectOption(ambientZones[3]!)
     await page.getByLabel('Reason for lane configuration').fill('Restore route with compatible active zones')
     await page.getByRole('button', { name: 'Save lane configuration' }).click()
-    await expect(page.getByText('CONFIGURED', { exact: true })).toBeVisible()
+    await expectLaneStatus(page, 'CONFIGURED')
     await page.getByLabel('Cost amount', { exact: true }).fill('22.50')
     await page.getByLabel('Currency', { exact: true }).selectOption('PLN')
     await page.getByLabel('Journey duration (minutes)').fill('48')
     await page.getByLabel('Reason for cost revision').fill('Approve fresh cost after lane recovery')
     await page.getByRole('button', { name: 'Approve cost revision', exact: true }).click()
-    await expect(page.getByText('Current compatible effective cost: 22.5000 PLN · 48 minutes · Revision 3', { exact: true })).toBeVisible()
+    await expectLaneStatus(page, 'CONFIGURED')
+    await expectCurrentRevision(page, 3, '22.5000 PLN · 48 minutes')
 
     recoveryLane = await (await context.request.get(`${laneCollection}/${recoveryLane.id}`)).json() as components['schemas']['LaneResponse']
     recoveryLane = await write(context, `${laneCollection}/${recoveryLane.id}/revisions`, {
@@ -395,6 +402,7 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     await expect(page.locator('[role="status"]').filter({ hasText: 'Saved history confirms 1 reviewed scheduled cost cancelled.' })).toBeVisible()
     const archivedLaneState = await (await context.request.get(`${laneCollection}/${recoveryLane.id}`)).json() as components['schemas']['LaneResponse']
     expect(archivedLaneState.status).toBe('INACTIVE')
+    await expectLaneStatus(page, 'INACTIVE')
     await expect(page.getByText('An endpoint store is archived. Future costs can still be cancelled for audit, but transport cannot be re-enabled while that store remains archived.')).toBeVisible()
 
     const outsider = await browser.newContext({ viewport: { width: 390, height: 844 } })
@@ -416,13 +424,48 @@ test('scheduled lane costs can be reviewed, cancelled and reconciled across a Co
     } finally { await outsider.close() }
 
     expect(await page.evaluate(() => Object.keys(localStorage).length + Object.keys(sessionStorage).length)).toBe(0)
-  } finally { await context.close() }
+  } finally { await closeContext(context) }
 })
 
 async function openZones(page: Page, storeName: string) {
-  await page.getByRole('navigation', { name: 'Workspace navigation', exact: true }).getByRole('link', { name: 'Stores', exact: true }).click()
-  await page.getByRole('link', { name: storeName, exact: true }).click()
-  await page.getByRole('link', { name: 'Storage zones', exact: true }).click()
+  await test.step(`Open storage zones for ${storeName}`, async () => {
+    const startedAt = Date.now()
+    const navigation = page.getByRole('navigation', { name: 'Workspace navigation', exact: true })
+    const storesLink = navigation.getByRole('link', { name: 'Stores', exact: true })
+    await expect(storesLink).toBeVisible({ timeout: 10000 })
+    await storesLink.click()
+    await page.getByRole('link', { name: storeName, exact: true }).click()
+    await page.getByRole('link', { name: 'Storage zones', exact: true }).click()
+    console.info(`[lane-configuration-step] opened storage zones in ${Date.now() - startedAt}ms`)
+  })
+}
+
+async function expectLaneStatus(page: Page, status: 'CONFIGURED' | 'UNCONFIGURED' | 'INACTIVE') {
+  const summary = page.getByRole('region', { name: 'Lane configuration summary', exact: true })
+  await expect(summary.getByText(status, { exact: true })).toBeVisible()
+  await expect(page.getByLabel(`Configuration status: ${status}`, { exact: true })).toBeVisible()
+}
+
+async function expectCurrentRevision(page: Page, revision: number, costAndDuration: string) {
+  const entry = page.getByRole('heading', { name: `Revision ${revision}`, exact: true }).locator('..').locator('..')
+  await expect(entry.getByText('Current compatible effective cost', { exact: true })).toBeVisible()
+  await expect(entry.getByText(costAndDuration, { exact: true })).toBeVisible()
+}
+
+async function expectUnavailableLaneCosts(summary: Locator) {
+  for (const label of ['Current effective cost', 'Current journey duration']) {
+    const fact = summary.getByText(label, { exact: true }).locator('..')
+    await expect(fact.getByText('Unavailable', { exact: true })).toBeVisible()
+  }
+}
+
+async function closeContext(context: BrowserContext) {
+  try {
+    await context.close()
+  } catch (error) {
+    if (error instanceof Error && /Target page, context or browser has been closed|Target\.disposeBrowserContext/.test(error.message)) return
+    throw error
+  }
 }
 
 function restartBackend() {
